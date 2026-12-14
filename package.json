@@ -1,38 +1,27 @@
 {
   "name": "axiom-agent",
-  "version": "1.0.29",
-  "description": "Terminal-first Rust CLI for Axiom Agent.",
+  "version": "2.0.0",
+  "description": "Axiom — a terminal coding agent with a full-screen TUI, streaming tools, and multi-provider support.",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/NexaraAI/axiom-agent.git"
   },
-  "axiomAgent": {
-    "releaseRepo": "https://github.com/NexaraAI/axiom-agent"
-  },
   "bin": {
     "axiom": "bin/axiom.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=18"
   },
   "publishConfig": {
     "access": "public",
     "tag": "latest"
   },
   "scripts": {
-    "postinstall": "node scripts/postinstall.js",
-    "prepublishOnly": "node scripts/check-dist-tag.js --from-npm",
-    "smoke": "node scripts/smoke-test.js",
-    "packed-smoke": "node scripts/packed-install-smoke.js",
-    "e2e": "node scripts/e2e-test.js",
-    "release-check": "node scripts/release-check.js",
-    "security-check": "node scripts/security-check.js",
-    "check-version-sync": "node scripts/check-version-sync.js"
+    "smoke": "node scripts/smoke-test.js"
   },
   "files": [
     "bin/",
-    "scripts/",
     "README.md",
     "LICENSE",
     "package.json"

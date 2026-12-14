@@ -1,40 +1,40 @@
 [workspace]
 members = [
-    "crates/axiom-cli",
     "crates/axiom-core",
-    "crates/axiom-llm",
-    "crates/axiom-engine",
-    "crates/axiom-lens",
-    "crates/axiom-coder",
-    "crates/axiom-proof",
-    "crates/axiom-update",
-    "crates/axiom-agent",
-    "crates/axiom-mcp",
+    "crates/axiom-cli",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "1.0.29"
+version = "2.0.0"
 edition = "2021"
 license = "MIT"
 authors = ["Axiom Agent Contributors"]
+repository = "https://github.com/NexaraAI/axiom-agent"
 
 [workspace.dependencies]
 anyhow = "1.0"
 async-trait = "0.1"
 clap = { version = "4.5", features = ["derive"] }
+crossterm = "0.29"
 dirs = "5.0"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+futures-util = "0.3"
+hex = "0.4"
+keyring = "3"
+ratatui = "0.30"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 rpassword = "7.4"
 rustyline = { version = "18.0", features = ["with-file-history"] }
 semver = { version = "1.0", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
-thiserror = "1.0"
-tiktoken-rs = "0.12"
-tokio = { version = "1.39", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.39", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "process", "io-util", "io-std", "fs"] }
 toml = "0.8"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-nu-ansi-term = "0.50"
+unicode-width = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

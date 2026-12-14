@@ -1,670 +1,816 @@
-mod chat;
-mod cli_args;
-mod code_commands;
-mod cost_commands;
-mod credentials;
-mod doctor;
-mod gateway_discord;
-mod gateway_runtime;
-mod identity;
-mod mcp_commands;
+mod chatcmd;
+mod commands;
+mod headless;
+mod inline;
 mod onboarding;
-mod proof_commands;
-mod side_effects;
-mod skill_commands;
-mod startup;
-mod ui;
-mod update_commands;
+mod runtime;
+mod themes;
+mod tui;
 
-use doctor::doctor;
-#[cfg(test)]
-use doctor::provider_diagnostic;
-
-use anyhow::Result;
-use axiom_core::AxiomConfig;
-use clap::Parser;
-use startup::StartupRoute;
-
-pub(crate) use cli_args::{
-    Cli, CodeCommand, Commands, ConfigCommands, GatewayCommands, McpCommands, ModelCommands,
-    OnboardingCommand, ProofCommands, ProviderCommands, RunCommand, SkillCommands,
-    SkillRegistryCommands, UninstallCommand, UpdateCommands,
+use anyhow::{Context, Result};
+use axiom_core::config::{
+    ensure_dirs, load_config, presets, profile_from_preset, resolve_workspace,
 };
+use axiom_core::types::Mode;
+use clap::{Parser, Subcommand};
+use std::io::IsTerminal;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "axiom", version, about = "Axiom — a terminal coding agent")]
+struct Args {
+    #[arg(
+        long,
+        global = true,
+        help = "Run inline instead of the full-screen TUI"
+    )]
+    inline: bool,
+    #[arg(long, global = true, help = "Workspace directory")]
+    workspace: Option<PathBuf>,
+    #[arg(long, global = true, help = "Provider id")]
+    provider: Option<String>,
+    #[arg(long, global = true, help = "Model id")]
+    model: Option<String>,
+    #[arg(long, global = true, help = "Start in plan mode")]
+    plan: bool,
+    #[arg(long, global = true, help = "Auto-approve tool approvals")]
+    yes: bool,
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    #[command(about = "Open interactive chat (default)")]
+    Chat {
+        #[arg(long, help = "Resume a previous session by id")]
+        resume: Option<String>,
+    },
+    #[command(about = "Run one prompt non-interactively")]
+    Run {
+        #[arg(required = true, help = "Prompt text")]
+        prompt: Vec<String>,
+        #[arg(long, help = "Disable tools")]
+        no_tools: bool,
+        #[arg(long, help = "Do not record a proof")]
+        no_proof: bool,
+        #[arg(long, help = "Output as one JSON object")]
+        json: bool,
+        #[arg(long, help = "Stream JSON events")]
+        stream_json: bool,
+        #[arg(long, help = "Resume a session by id")]
+        resume: Option<String>,
+    },
+    #[command(about = "Coding assistant: scan, plan, apply, or test")]
+    Code {
+        #[arg(help = "Task prompt")]
+        prompt: Option<String>,
+        #[arg(long, help = "Print a workspace scan and exit")]
+        scan: bool,
+        #[arg(long, help = "Produce a plan only (no writes)")]
+        plan_only: bool,
+        #[arg(long, help = "Plan and apply with tools")]
+        apply: bool,
+        #[arg(long, help = "Run the detected test command and exit")]
+        test: bool,
+    },
+    #[command(about = "Manage saved sessions")]
+    Sessions {
+        #[command(subcommand)]
+        action: SessionsAction,
+    },
+    #[command(about = "Manage model providers")]
+    Provider {
+        #[command(subcommand)]
+        action: ProviderAction,
+    },
+    #[command(about = "List and select models")]
+    Models {
+        #[command(subcommand)]
+        action: ModelsAction,
+    },
+    #[command(about = "Inspect and edit configuration")]
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    #[command(about = "Run diagnostics")]
+    Doctor {
+        #[arg(long, help = "Output JSON")]
+        json: bool,
+    },
+    #[command(about = "Inspect proof reports")]
+    Proof {
+        #[command(subcommand)]
+        action: ProofAction,
+    },
+    #[command(about = "Show token and cost usage")]
+    Cost,
+    #[command(about = "Manage skills")]
+    Skills {
+        #[command(subcommand)]
+        action: SkillsAction,
+    },
+    #[command(about = "Model Context Protocol tools")]
+    Mcp {
+        #[command(subcommand)]
+        action: McpAction,
+    },
+    #[command(about = "Self-update management (DemonZ)")]
+    Update {
+        #[command(subcommand)]
+        action: UpdateAction,
+    },
+    #[command(about = "Scaffold AXIOM.md and .axiomignore")]
+    Init {
+        #[arg(long, help = "Workspace directory")]
+        workspace: Option<PathBuf>,
+    },
+    #[command(about = "Manage stored API keys")]
+    Auth {
+        #[command(subcommand)]
+        action: AuthAction,
+    },
+    #[command(about = "Interactive or scripted setup")]
+    Onboarding {
+        #[arg(
+            long,
+            help = "Provider preset id (openai, anthropic, gemini, openrouter, groq, cloudflare, ollama, mock, ...)"
+        )]
+        provider: Option<String>,
+        #[arg(long, help = "Model id")]
+        model: Option<String>,
+        #[arg(long, help = "Base URL override")]
+        base_url: Option<String>,
+        #[arg(long, help = "Env var holding the API key")]
+        key_env: Option<String>,
+        #[arg(long, help = "Workspace directory")]
+        workspace: Option<PathBuf>,
+        #[arg(long, help = "Skip prompts")]
+        non_interactive: bool,
+        #[arg(long, help = "Accept defaults")]
+        yes: bool,
+    },
+    #[command(about = "Print shell completions")]
+    Completions {
+        #[arg(help = "bash, zsh, fish, or powershell")]
+        shell: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionsAction {
+    #[command(about = "List sessions")]
+    List,
+    #[command(about = "Delete a session")]
+    Delete { id: String },
+}
+
+#[derive(Subcommand)]
+enum ProviderAction {
+    #[command(about = "List configured providers")]
+    List,
+    #[command(about = "List provider presets you can add")]
+    ListPresets,
+    #[command(about = "Switch the active provider")]
+    Use { id: String },
+    #[command(about = "Add a provider from a preset")]
+    Add {
+        preset: String,
+        #[arg(long)]
+        base_url: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        key_env: Option<String>,
+    },
+    #[command(about = "Remove a provider profile")]
+    Remove { id: String },
+}
+
+#[derive(Subcommand)]
+enum ModelsAction {
+    #[command(about = "List models from a provider catalog")]
+    List {
+        #[arg(long, help = "Provider id (default: active)")]
+        provider: Option<String>,
+        #[arg(long, help = "Substring filter")]
+        filter: Option<String>,
+    },
+    #[command(about = "Set the active model (accepts provider/model)")]
+    Use { value: String },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    #[command(about = "Print the full config")]
+    List,
+    #[command(about = "Print one config value")]
+    Get { key: String },
+    #[command(about = "Set one config value")]
+    Set { key: String, value: String },
+    #[command(about = "Print the config file path")]
+    Path,
+    #[command(about = "Open the config in $EDITOR")]
+    Edit,
+}
+
+#[derive(Subcommand)]
+enum ProofAction {
+    #[command(about = "List proof reports")]
+    List,
+    #[command(about = "Show a proof report (id or 'latest')")]
+    Show { id: String },
+    #[command(about = "Export a proof as markdown")]
+    Export { id: String },
+    #[command(about = "Delete old proofs")]
+    Clean {
+        #[arg(long, default_value = "30", help = "Delete proofs older than N days")]
+        older_than: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum SkillsAction {
+    #[command(about = "List installed and built-in skills")]
+    List,
+    #[command(about = "Search the skill registry")]
+    Search { query: String },
+    #[command(about = "Install a skill from the registry")]
+    Install { id: String },
+    #[command(about = "Check registry for skill updates")]
+    Update,
+    #[command(about = "Enable a skill")]
+    Enable { id: String },
+    #[command(about = "Disable a skill")]
+    Disable { id: String },
+}
+
+#[derive(Subcommand)]
+enum McpAction {
+    #[command(about = "List configured MCP servers")]
+    List,
+    #[command(about = "Connect and list MCP tools")]
+    Tools,
+    #[command(about = "Serve Axiom tools over MCP stdio")]
+    Serve {
+        #[arg(long, help = "Only expose read-only tools")]
+        read_only: bool,
+        #[arg(long, help = "Workspace directory")]
+        workspace: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum UpdateAction {
+    #[command(about = "Show update status")]
+    Status,
+    #[command(about = "Check DemonZ for a newer version")]
+    Check,
+    #[command(about = "Download and install the latest version")]
+    Install,
+    #[command(about = "Restore the previous binary")]
+    Rollback,
+    #[command(about = "Set release channel (stable or nightly)")]
+    SetChannel { channel: String },
+    #[command(about = "Set update policy (notify or off)")]
+    SetPolicy { policy: String },
+}
+
+#[derive(Subcommand)]
+enum AuthAction {
+    #[command(about = "Show where each provider key comes from")]
+    Status,
+    #[command(about = "Store an API key in the OS keychain")]
+    Login { provider: String },
+    #[command(about = "Remove a keychain-stored key")]
+    Logout { provider: String },
+}
+
+struct CommonOpts {
+    inline: bool,
+    workspace: Option<PathBuf>,
+    provider: Option<String>,
+    model: Option<String>,
+    plan: bool,
+    yes: bool,
+}
 
 #[tokio::main]
-async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .without_time()
-        .init();
-
-    let cli = Cli::parse();
-
-    match cli.command {
-        Some(Commands::Doctor(command)) => doctor(command.json),
-        Some(Commands::Config { command }) => config(command),
-        Some(Commands::Onboarding(command)) => run_onboarding_then_doctor(command).await,
-        Some(Commands::Chat(command)) => {
-            chat(chat::ChatOptions {
-                workspace: command.workspace,
-                inline: command.inline,
-            })
-            .await
+async fn main() {
+    let code = match run().await {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {:#}", e);
+            1
         }
-        Some(Commands::Resume { session_id }) => chat::resume_terminal_chat(&session_id).await,
-        Some(Commands::Sessions) => chat::list_sessions(),
-        Some(Commands::Cost) => cost_commands::run(),
-        Some(Commands::Model { command }) => model(command).await,
-        Some(Commands::Provider { command }) => provider(command).await,
-        Some(Commands::Run(command)) => chat::run_one_shot(command).await,
-        Some(Commands::Code(command)) => code_commands::run(command).await,
-        Some(Commands::Proof { command }) => proof_commands::run(command),
-        Some(Commands::Skill { command }) => skill_commands::run(command).await,
-        Some(Commands::Update { command }) => update_commands::run(command).await,
-        Some(Commands::Gateway { command }) => gateway(command).await,
-        Some(Commands::Mcp { command }) => mcp_commands::run(command).await,
-        Some(Commands::Uninstall(command)) => uninstall(command),
-        None => startup().await,
-    }
+    };
+    std::process::exit(code);
 }
 
-async fn gateway(command: GatewayCommands) -> Result<()> {
-    let config_path = AxiomConfig::default_config_path()?;
-    match command {
-        GatewayCommands::Status => {
-            let config = AxiomConfig::load_or_create(&config_path)?;
-            println!("Messaging gateway (live bots via `gateway run --telegram` / `--discord`):");
-            print_gateway_token(
-                "telegram",
-                config.gateway.telegram_bot_token_env.as_deref(),
-                &config.gateway.telegram_allowed_chat_ids,
-            );
-            print_gateway_token(
-                "discord",
-                config.gateway.discord_bot_token_env.as_deref(),
-                &config.gateway.discord_allowed_guild_ids,
-            );
-            println!(
-                "active provider: {}",
-                config
-                    .llm
-                    .active_provider
-                    .as_deref()
-                    .unwrap_or("not configured")
-            );
-            println!(
-                "active model: {}",
-                config
-                    .llm
-                    .active_model
-                    .as_deref()
-                    .unwrap_or("not configured")
-            );
-            println!("Bots will use the active provider/model above. Change them anytime with:");
-            println!("  axiom provider use <name>");
-            println!("  axiom model use <id>   (find IDs via: axiom model list --filter <text>)");
-            println!("Bot-side commands (supported in bot chats, see docs/GATEWAY.md):");
-            println!("  /models [filter]   /model <id>   /provider <name>   /status   /help");
-            Ok(())
-        }
-        GatewayCommands::Setup => {
-            if !config_path.exists() {
-                println!("No Axiom setup yet — run `axiom onboarding` first, then add messaging.");
-                return Ok(());
-            }
-            let ui = AxiomConfig::load_from_path(&config_path)
-                .map(|config| ui::Renderer::from_config(&config))
-                .unwrap_or_else(|_| ui::Renderer::for_onboarding());
-            onboarding::prompt_gateway_setup(&config_path, &ui).await
-        }
-        GatewayCommands::Disable { telegram, discord } => {
-            if !telegram && !discord {
-                return Err(anyhow::anyhow!(
-                    "pick at least one: `axiom gateway disable --telegram` and/or `--discord` (see `axiom gateway status`)"
-                ));
-            }
-            let mut config = AxiomConfig::load_from_path(&config_path)?;
-            let mut forgotten = Vec::new();
-            if telegram {
-                if let Some(var) = config.gateway.telegram_bot_token_env.clone() {
-                    forgotten.push(var);
-                }
-                config.gateway.telegram_bot_token_env = None;
-                config.gateway.telegram_allowed_chat_ids.clear();
-            }
-            if discord {
-                if let Some(var) = config.gateway.discord_bot_token_env.clone() {
-                    forgotten.push(var);
-                }
-                config.gateway.discord_bot_token_env = None;
-                config.gateway.discord_allowed_guild_ids.clear();
-            }
-            config.save_to_path(&config_path)?;
-            for var in &forgotten {
-                let _ = credentials::forget_credential(var);
-            }
-            println!("Gateway tokens forgotten. Provider, model, and chat settings untouched.");
-            Ok(())
-        }
-        GatewayCommands::Run { telegram, discord } => {
-            let config_path = AxiomConfig::default_config_path()?;
-            match (telegram, discord) {
-                (true, false) => gateway_runtime::run_telegram_gateway(config_path).await,
-                (false, true) => gateway_discord::run_discord_gateway(config_path).await,
-                (true, true) => Err(anyhow::anyhow!(
-                    "run one gateway per process: `axiom gateway run --telegram` or `--discord`"
-                )),
-                (false, false) => {
-                    println!("No --telegram/--discord flag given; starting both bots.");
-                    println!(
-                        "(To run a single bot, use `axiom gateway run --telegram` or `--discord`.)"
-                    );
-                    tokio::try_join!(
-                        gateway_runtime::run_telegram_gateway(config_path.clone()),
-                        gateway_discord::run_discord_gateway(config_path)
-                    )
-                    .map(|_| ())
-                }
-            }
-        }
-    }
-}
-
-fn print_gateway_token(platform: &str, token_env: Option<&str>, allowlist: &[String]) {
-    match token_env {
-        None => println!("{platform}: not configured (run `axiom gateway setup`)"),
-        Some(var) => {
-            let state = match credentials::resolve_credential(var) {
-                Ok(Some(_)) => "token saved".to_string(),
-                Ok(None) => "token named but MISSING — re-run `axiom gateway setup`".to_string(),
-                Err(error) => format!("token unreadable: {error}"),
-            };
-            println!("{platform}: {state} (var {var})");
-            if allowlist.is_empty() {
-                println!("  allowed chats: not restricted yet (anyone with the bot link could talk to it — set IDs in setup)");
+async fn run() -> Result<i32> {
+    let args = Args::parse();
+    ensure_dirs()?;
+    let common = CommonOpts {
+        inline: args.inline,
+        workspace: args.workspace.clone(),
+        provider: args.provider.clone(),
+        model: args.model.clone(),
+        plan: args.plan,
+        yes: args.yes,
+    };
+    match args.command {
+        None => start_chat(&common, None).await,
+        Some(Commands::Chat { resume }) => start_chat(&common, resume).await,
+        Some(Commands::Run {
+            prompt,
+            no_tools,
+            no_proof,
+            json,
+            stream_json,
+            resume,
+        }) => {
+            let text = prompt.join(" ");
+            let mut rt = build_runtime(&common, resume.as_deref()).await?;
+            let fmt = if stream_json {
+                headless::OutFormat::StreamJson
+            } else if json {
+                headless::OutFormat::Json
             } else {
-                println!("  allowed chats: {}", allowlist.join(", "));
+                headless::OutFormat::Text
+            };
+            let mode = if common.plan { Mode::Plan } else { Mode::Build };
+            headless::run_headless(&mut rt, &text, mode, !no_tools, common.yes, no_proof, fmt).await
+        }
+        Some(Commands::Code {
+            prompt,
+            scan,
+            plan_only,
+            apply,
+            test,
+        }) => {
+            let mut cfg = load_config()?;
+            let workspace = resolve_workspace(&cfg, common.workspace.as_deref());
+            if scan {
+                println!("{}", axiom_core::context::project_snapshot(&workspace));
+                return Ok(0);
+            }
+            if test {
+                match axiom_core::context::detect_test_command(&workspace) {
+                    Some(cmd) => {
+                        println!("running: {}", cmd);
+                        let (ok, out) = axiom_core::context::run_test_command(
+                            &workspace,
+                            &cmd,
+                            cfg.agent.shell_timeout_secs.max(300),
+                        )
+                        .await?;
+                        println!("{}", out);
+                        return Ok(if ok { 0 } else { 1 });
+                    }
+                    None => {
+                        println!("no test command detected for this workspace");
+                        return Ok(1);
+                    }
+                }
+            }
+            match prompt {
+                Some(text) => {
+                    let mut rt = build_runtime(&common, None).await?;
+                    let mode = if plan_only || !apply {
+                        Mode::Plan
+                    } else {
+                        Mode::Build
+                    };
+                    let mode = if apply { Mode::Build } else { mode };
+                    headless::run_headless(
+                        &mut rt,
+                        &text,
+                        mode,
+                        true,
+                        common.yes,
+                        false,
+                        headless::OutFormat::Text,
+                    )
+                    .await
+                }
+                None => {
+                    let _ = &mut cfg;
+                    start_chat(&common, None).await
+                }
             }
         }
-    }
-}
-
-fn uninstall(command: UninstallCommand) -> Result<()> {
-    let config_dir = AxiomConfig::default_config_dir()?;
-    if !command.delete_config {
-        println!("This removes the installed program. Your data stays where it is.");
-        println!("  npm rm -g axiom-agent");
-        println!();
-        println!("Config, skills, sessions, proofs, and saved keys live in:");
-        println!("  {}", config_dir.display());
-        println!("To wipe those too:");
-        println!("  axiom uninstall --delete-config --yes");
-        return Ok(());
-    }
-    if !command.yes
-        && !chat::confirm(
-            &format!(
-                "Permanently delete {} and everything in it?",
-                config_dir.display()
-            ),
-            false,
-        )?
-    {
-        println!("Cancelled. Nothing was deleted.");
-        return Ok(());
-    }
-    if config_dir.exists() {
-        std::fs::remove_dir_all(&config_dir)?;
-        println!("Deleted {}.", config_dir.display());
-    } else {
-        println!(
-            "Nothing to delete: {} does not exist.",
-            config_dir.display()
-        );
-    }
-    println!("Then remove the program itself with: npm rm -g axiom-agent");
-    Ok(())
-}
-
-async fn provider(command: ProviderCommands) -> Result<()> {
-    let config_path = AxiomConfig::default_config_path()?;
-    match command {
-        ProviderCommands::Current => {
-            let config = AxiomConfig::load_or_create(&config_path)?;
-            println!(
-                "provider: {}",
-                config
-                    .llm
-                    .active_provider
-                    .as_deref()
-                    .unwrap_or("not configured")
-            );
-        }
-        ProviderCommands::List => {
-            let config = AxiomConfig::load_or_create(&config_path)?;
-            for provider in config.providers.keys() {
-                let marker = if Some(provider.as_str()) == config.llm.active_provider.as_deref() {
-                    "*"
-                } else {
-                    "-"
-                };
-                let model = config
-                    .llm
-                    .provider_models
-                    .get(provider)
-                    .map(String::as_str)
-                    .unwrap_or("model not selected");
-                println!("{marker} {provider} ({model})");
-            }
-        }
-        ProviderCommands::Use { provider, model } => {
-            let mut session = chat::ChatSession::load(&config_path)?;
-            let provider = session.set_provider(provider)?;
-            if let Some(model) = model {
-                session.set_model(model)?;
-            }
-            println!(
-                "Provider switched to {provider} with model {}.",
-                session.active_model().unwrap_or("not configured")
-            );
-        }
-        ProviderCommands::Add {
-            name,
-            model,
-            api_key,
-            base_url,
-            activate,
-        } => {
-            let mut config = AxiomConfig::load_or_create(&config_path)?;
-            if let Some(provider_name) = name {
-                if let Some(preset) = onboarding::provider_preset(&provider_name) {
-                    let key_env = preset.api_key_env;
-                    if let Some(key) = api_key {
-                        if let Some(env_name) = key_env {
-                            credentials::store_credential(env_name, &key)?;
+        Some(Commands::Sessions { action }) => {
+            match action {
+                SessionsAction::List => {
+                    let list = axiom_core::session::list_sessions()?;
+                    if list.is_empty() {
+                        println!("no saved sessions");
+                    } else {
+                        for s in list {
+                            println!(
+                                "{}\t{} turns={}\t[{} {}]\t{}",
+                                s.id, s.updated_at, s.turns, s.provider, s.model, s.title
+                            );
                         }
                     }
-                    let chosen_model = model
-                        .or_else(|| preset.default_model.map(str::to_string))
-                        .unwrap_or_else(|| "default".to_string());
-                    let setup = onboarding::ProviderSetup::OpenAiCompatible {
-                        provider_name: preset.id.to_string(),
-                        base_url: base_url.unwrap_or_else(|| preset.base_url.to_string()),
-                        api_key_env: key_env.map(str::to_string),
-                        models_url: preset.models_url.map(str::to_string),
-                        default_model: chosen_model.clone(),
-                    };
-                    let previous_provider = config.llm.active_provider.clone();
-                    let previous_model = config.llm.active_model.clone();
-                    onboarding::apply_provider_setup(&mut config, &setup);
-                    if !activate && previous_provider.is_some() {
-                        config.llm.active_provider = previous_provider;
-                        config.llm.active_model = previous_model;
-                    } else if activate {
-                        config.llm.active_provider = Some(preset.id.to_string());
-                        config.llm.active_model = Some(chosen_model);
-                    }
-                    if activate {
-                        config.agent.first_run_completed = config.llm.active_provider.is_some()
-                            && config.llm.active_model.is_some();
-                    }
-                    config.save_to_path(&config_path)?;
-                    println!("Provider '{}' configured successfully!", preset.id);
-                } else {
-                    let b_url = base_url.ok_or_else(|| {
-                        anyhow::anyhow!("--base-url required for custom provider")
-                    })?;
-                    let key_env = format!(
-                        "{}_API_KEY",
-                        provider_name.to_ascii_uppercase().replace('-', "_")
-                    );
-                    if let Some(key) = api_key {
-                        credentials::store_credential(&key_env, &key)?;
-                    }
-                    let chosen_model = model.unwrap_or_else(|| "default".to_string());
-                    let setup = onboarding::ProviderSetup::OpenAiCompatible {
-                        provider_name: provider_name.clone(),
-                        base_url: b_url,
-                        api_key_env: Some(key_env),
-                        models_url: None,
-                        default_model: chosen_model.clone(),
-                    };
-                    let previous_provider = config.llm.active_provider.clone();
-                    let previous_model = config.llm.active_model.clone();
-                    onboarding::apply_provider_setup(&mut config, &setup);
-                    if !activate && previous_provider.is_some() {
-                        config.llm.active_provider = previous_provider;
-                        config.llm.active_model = previous_model;
-                    } else if activate {
-                        config.llm.active_provider = Some(provider_name.clone());
-                        config.llm.active_model = Some(chosen_model);
-                    }
-                    if activate {
-                        config.agent.first_run_completed = config.llm.active_provider.is_some()
-                            && config.llm.active_model.is_some();
-                    }
-                    config.save_to_path(&config_path)?;
-                    println!("Custom provider '{provider_name}' configured successfully!");
                 }
+                SessionsAction::Delete { id } => {
+                    if axiom_core::session::delete_session(&id)? {
+                        println!("deleted session {}", id);
+                    } else {
+                        println!("session {} not found", id);
+                    }
+                }
+            }
+            Ok(0)
+        }
+        Some(Commands::Provider { action }) => {
+            let mut cfg = load_config()?;
+            match action {
+                ProviderAction::List => println!("{}", commands::providers_list(&cfg)),
+                ProviderAction::ListPresets => println!("{}", commands::providers_list_presets()),
+                ProviderAction::Use { id } => {
+                    if !cfg.providers.contains_key(&id) {
+                        anyhow::bail!("unknown provider {} (see: axiom provider list)", id);
+                    }
+                    cfg.active_provider = id.clone();
+                    axiom_core::config::save_config(&cfg)?;
+                    println!("active provider: {}", id);
+                }
+                ProviderAction::Add {
+                    preset,
+                    base_url,
+                    model,
+                    key_env,
+                } => {
+                    commands::providers_add(&mut cfg, &preset, base_url, model, key_env)?;
+                }
+                ProviderAction::Remove { id } => {
+                    cfg.providers.remove(&id);
+                    if cfg.active_provider == id {
+                        cfg.active_provider =
+                            cfg.providers.keys().next().cloned().unwrap_or_default();
+                    }
+                    axiom_core::config::save_config(&cfg)?;
+                    println!("removed provider {}", id);
+                }
+            }
+            Ok(0)
+        }
+        Some(Commands::Models { action }) => {
+            let mut cfg = load_config()?;
+            match action {
+                ModelsAction::List { provider, filter } => {
+                    commands::models_list(&cfg, provider, filter).await?
+                }
+                ModelsAction::Use { value } => commands::models_use(&mut cfg, &value)?,
+            }
+            Ok(0)
+        }
+        Some(Commands::Config { action }) => {
+            let mut cfg = load_config()?;
+            match action {
+                ConfigAction::List => commands::config_list(&cfg)?,
+                ConfigAction::Get { key } => println!("{}", commands::config_get(&cfg, &key)?),
+                ConfigAction::Set { key, value } => commands::config_set(&mut cfg, &key, &value)?,
+                ConfigAction::Path => println!("{}", axiom_core::config::config_path().display()),
+                ConfigAction::Edit => {
+                    let path = axiom_core::config::config_path();
+                    let editor = std::env::var("EDITOR").unwrap_or_else(|_| {
+                        if cfg!(windows) {
+                            "notepad".into()
+                        } else {
+                            "vi".into()
+                        }
+                    });
+                    let status = std::process::Command::new(&editor)
+                        .arg(&path)
+                        .status()
+                        .context("launching editor")?;
+                    if !status.success() {
+                        anyhow::bail!("editor exited with {}", status);
+                    }
+                }
+            }
+            Ok(0)
+        }
+        Some(Commands::Doctor { json }) => {
+            let cfg = load_config()?;
+            let workspace = resolve_workspace(&cfg, common.workspace.as_deref());
+            let pid = if cfg.active_provider.is_empty() {
+                "none".into()
             } else {
-                let setup = onboarding::prompt_preset_setup("openrouter").await?;
-                onboarding::apply_provider_setup(&mut config, &setup);
-                config.agent.first_run_completed =
-                    config.llm.active_provider.is_some() && config.llm.active_model.is_some();
-                config.save_to_path(&config_path)?;
-                println!("Provider added successfully!");
-            }
-        }
-    }
-    Ok(())
-}
-
-async fn model(command: ModelCommands) -> Result<()> {
-    let config_path = AxiomConfig::default_config_path()?;
-    let mut session = chat::ChatSession::load(config_path)?;
-    match command {
-        ModelCommands::Current => {
-            println!(
-                "provider: {}",
-                session.active_provider().unwrap_or("not configured")
-            );
-            println!(
-                "model: {}",
-                session.active_model().unwrap_or("not configured")
-            );
-        }
-        ModelCommands::List { provider, filter } => {
-            let provider_name = provider
-                .as_deref()
-                .or_else(|| session.active_provider())
-                .ok_or_else(|| anyhow::anyhow!("no active provider configured"))?;
-            let models = session.available_models(provider_name).await?;
-            let (visible, total) = chat::models_for_display(&models, filter.as_deref());
-            for model in &visible {
-                println!("{}", model.id);
-            }
-            println!(
-                "models: {} shown of {total} matching (provider: {provider_name})",
-                visible.len()
-            );
-            if total > visible.len() {
-                println!(
-                    "Catalog output is capped at {}; use `--filter <text>` to narrow it.",
-                    chat::MAX_MODELS_DISPLAYED
-                );
-            }
-        }
-        ModelCommands::Use {
-            model,
-            provider,
-            force,
-        } => {
-            if let Some(provider) = provider {
-                session.set_provider(provider)?;
-            }
-            match session.resolve_and_switch_model(&model, force).await? {
-                chat::ModelSwitchOutcome::Switched { model }
-                | chat::ModelSwitchOutcome::ForceSwitched { model }
-                | chat::ModelSwitchOutcome::ResolvedAndSwitched {
-                    resolved: model, ..
+                cfg.active_provider.clone()
+            };
+            if json {
+                println!("{}", commands::doctor_json(&cfg, &workspace, &pid)?);
+            } else {
+                let mut text = String::from("Axiom doctor\n\n");
+                for c in commands::doctor_checks(&cfg, &workspace, &pid) {
+                    text.push_str(&format!(
+                        "  [{:<4}] {:<24} {}\n",
+                        c.status, c.name, c.detail
+                    ));
                 }
-                | chat::ModelSwitchOutcome::CatalogUnreachable { model } => {
-                    println!(
-                        "Model switched to {model} for {}.",
-                        session.active_provider().unwrap_or("active provider")
+                println!("{}", text);
+            }
+            Ok(0)
+        }
+        Some(Commands::Proof { action }) => {
+            match action {
+                ProofAction::List => commands::proof_list()?,
+                ProofAction::Show { id } => commands::proof_show(&id, "json")?,
+                ProofAction::Export { id } => commands::proof_show(&id, "markdown")?,
+                ProofAction::Clean { older_than } => commands::proof_clean(older_than)?,
+            }
+            Ok(0)
+        }
+        Some(Commands::Cost) => {
+            let cfg = load_config()?;
+            println!("{}", commands::cost_text_from(&cfg, None, 0.0));
+            Ok(0)
+        }
+        Some(Commands::Skills { action }) => {
+            let mut cfg = load_config()?;
+            match action {
+                SkillsAction::List => println!("{}", commands::skills_list(&cfg)),
+                SkillsAction::Search { query } => commands::skills_search(&cfg, &query).await?,
+                SkillsAction::Install { id } => commands::skills_install(&cfg, &id).await?,
+                SkillsAction::Update => {
+                    let entries =
+                        axiom_core::skills::fetch_registry(&cfg.skill_registry_url).await?;
+                    let local = axiom_core::skills::load_local_skills();
+                    let mut updates = 0;
+                    for e in &entries {
+                        if let Some(l) = local.iter().find(|x| x.id == e.id) {
+                            if !e.version.is_empty() && e.version != l.version {
+                                println!(
+                                    "update available: {} {} -> {}",
+                                    e.id, l.version, e.version
+                                );
+                                updates += 1;
+                            }
+                        }
+                    }
+                    if updates == 0 {
+                        println!(
+                            "all installed skills are up to date ({} registry entries)",
+                            entries.len()
+                        );
+                    }
+                }
+                SkillsAction::Enable { id } => commands::skills_set_enabled(&mut cfg, &id, true)?,
+                SkillsAction::Disable { id } => commands::skills_set_enabled(&mut cfg, &id, false)?,
+            }
+            Ok(0)
+        }
+        Some(Commands::Mcp { action }) => {
+            let cfg = load_config()?;
+            match action {
+                McpAction::List => println!("{}", commands::mcp_list(&cfg)),
+                McpAction::Tools => commands::mcp_tools(&cfg).await?,
+                McpAction::Serve {
+                    read_only,
+                    workspace,
+                } => {
+                    let ws = resolve_workspace(
+                        &cfg,
+                        workspace.as_deref().or(common.workspace.as_deref()),
                     );
-                }
-                outcome @ (chat::ModelSwitchOutcome::Ambiguous { .. }
-                | chat::ModelSwitchOutcome::NotFound { .. }) => {
-                    anyhow::bail!("{}", outcome.display_message());
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn config(command: ConfigCommands) -> Result<()> {
-    let path = AxiomConfig::default_config_path()?;
-    match command {
-        ConfigCommands::List => {
-            let config = AxiomConfig::load_or_create(&path)?;
-            println!("{}", config.to_toml_string()?);
-            Ok(())
-        }
-        ConfigCommands::Path => {
-            println!("{}", path.display());
-            Ok(())
-        }
-        ConfigCommands::Migrate => {
-            if !path.exists() {
-                let config = AxiomConfig::default();
-                config.save_to_path(&path)?;
-                println!("Created current config schema at {}.", path.display());
-                return Ok(());
-            }
-            let result = AxiomConfig::migrate_file(&path)?;
-            if result.migrated {
-                let backup_path = result.backup_path.as_ref().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "config migration completed without reporting its required backup path"
+                    return axiom_core::mcp::serve_stdio(
+                        ws,
+                        cfg.policy.clone(),
+                        read_only,
+                        common.yes,
                     )
-                })?;
-                println!(
-                    "Migrated config schema v{} to v{}. Backup: {}",
-                    result.from_version,
-                    result.to_version,
-                    backup_path.display()
+                    .await
+                    .map(|_| 0);
+                }
+            }
+            Ok(0)
+        }
+        Some(Commands::Update { action }) => {
+            let mut cfg = load_config()?;
+            match action {
+                UpdateAction::Status => println!("{}", commands::update_status(&cfg)),
+                UpdateAction::Check => match commands::update_check(&cfg).await {
+                    Ok(info) => {
+                        if info.update_available {
+                            println!(
+                                "update available: {} -> {}",
+                                axiom_core::VERSION,
+                                info.latest_version
+                            );
+                            println!("run `axiom update install` to upgrade");
+                        } else {
+                            println!(
+                                "axiom {} is up to date (channel {})",
+                                axiom_core::VERSION,
+                                cfg.update.channel
+                            );
+                        }
+                    }
+                    Err(e) => eprintln!("update check failed: {} (offline?)", e),
+                },
+                UpdateAction::Install => {
+                    let info = commands::update_check(&cfg).await?;
+                    if !info.update_available {
+                        println!("already up to date ({})", axiom_core::VERSION);
+                    } else {
+                        println!("updating to {} ...", info.latest_version);
+                        println!("{}", axiom_core::update::download_and_install(&info).await?);
+                    }
+                }
+                UpdateAction::Rollback => println!("{}", axiom_core::update::rollback()?),
+                UpdateAction::SetChannel { channel } => {
+                    cfg.update.channel = channel.clone();
+                    axiom_core::config::save_config(&cfg)?;
+                    println!("update channel: {}", channel);
+                }
+                UpdateAction::SetPolicy { policy } => {
+                    cfg.update.policy = policy.clone();
+                    axiom_core::config::save_config(&cfg)?;
+                    println!("update policy: {}", policy);
+                }
+            }
+            Ok(0)
+        }
+        Some(Commands::Init { workspace }) => {
+            let cfg = load_config()?;
+            let ws = resolve_workspace(&cfg, workspace.as_deref().or(common.workspace.as_deref()));
+            commands::init_workspace(&ws)?;
+            Ok(0)
+        }
+        Some(Commands::Auth { action }) => {
+            let cfg = load_config()?;
+            match action {
+                AuthAction::Status => println!("{}", commands::auth_status(&cfg)),
+                AuthAction::Login { provider } => commands::auth_login(&provider)?,
+                AuthAction::Logout { provider } => commands::auth_logout(&provider),
+            }
+            Ok(0)
+        }
+        Some(Commands::Onboarding {
+            provider,
+            model,
+            base_url,
+            key_env,
+            workspace,
+            non_interactive,
+            yes: _,
+        }) => {
+            onboarding::run_onboarding(onboarding::OnboardOptions {
+                provider,
+                model,
+                base_url,
+                key_env,
+                workspace,
+                non_interactive,
+            })
+            .await?;
+            Ok(0)
+        }
+        Some(Commands::Completions { shell }) => {
+            println!("{}", commands::completions(&shell));
+            Ok(0)
+        }
+    }
+}
+
+async fn ensure_configured(
+    cfg: &mut axiom_core::config::Config,
+    opts: &CommonOpts,
+) -> Result<String> {
+    if let Some(pid) = &opts.provider {
+        if !cfg.providers.contains_key(pid) {
+            if let Some(preset) = presets()
+                .into_iter()
+                .find(|p| p.id == pid.to_ascii_lowercase())
+            {
+                let profile = profile_from_preset(&preset);
+                cfg.providers.insert(pid.clone(), profile);
+                cfg.active_provider = pid.clone();
+                axiom_core::config::save_config(cfg)?;
+            } else {
+                anyhow::bail!(
+                    "unknown provider {} (see: axiom provider list-presets)",
+                    pid
                 );
-            } else {
-                println!("Config is already at schema v{}.", result.to_version);
             }
-            Ok(())
         }
+        cfg.active_provider = pid.clone();
+        return Ok(pid.clone());
+    }
+    if cfg.providers.is_empty() && onboarding::auto_configure_from_env(cfg) {
+        if cfg.workspace.is_empty() {
+            cfg.workspace = std::env::current_dir()?.display().to_string();
+        }
+        axiom_core::config::save_config(cfg)?;
+        if !cfg.active_provider.is_empty() {
+            return Ok(cfg.active_provider.clone());
+        }
+    }
+    if cfg.providers.is_empty() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+    {
+        onboarding::run_onboarding(onboarding::OnboardOptions {
+            provider: None,
+            model: opts.model.clone(),
+            base_url: None,
+            key_env: None,
+            workspace: opts.workspace.clone(),
+            non_interactive: false,
+        })
+        .await?;
+        *cfg = load_config()?;
+    }
+    if cfg.providers.is_empty() {
+        anyhow::bail!("no provider configured. Run `axiom onboarding`, set an API key env var (e.g. OPENAI_API_KEY), or use --provider mock for offline demos.");
+    }
+    if cfg.active_provider.is_empty() || !cfg.providers.contains_key(&cfg.active_provider) {
+        cfg.active_provider = cfg.providers.keys().next().cloned().unwrap_or_default();
+    }
+    Ok(cfg.active_provider.clone())
+}
+
+async fn build_runtime(opts: &CommonOpts, resume: Option<&str>) -> Result<runtime::ChatRuntime> {
+    let mut cfg = load_config()?;
+    let pid = ensure_configured(&mut cfg, opts).await?;
+    if let Some(model) = &opts.model {
+        if let Some(p) = cfg.providers.get_mut(&pid) {
+            p.model = model.clone();
+        }
+        axiom_core::config::save_config(&cfg).ok();
+    }
+    if opts.workspace.is_none()
+        && !cfg.workspace.is_empty()
+        && !std::path::Path::new(&cfg.workspace).exists()
+    {
+        eprintln!(
+            "warning: configured workspace {} does not exist; using the current directory (fix with: axiom config set workspace <path>)",
+            cfg.workspace
+        );
+    }
+    let workspace = resolve_workspace(&cfg, opts.workspace.as_deref());
+    let profile = cfg
+        .providers
+        .get(&pid)
+        .cloned()
+        .context("active provider missing")?;
+    let session = runtime::load_or_create_session(&cfg, &workspace, &pid, &profile.model, resume)?;
+    let mut rt = runtime::ChatRuntime::new(cfg, workspace, pid, profile, session)?;
+    if opts.plan {
+        rt.session.mode = Mode::Plan;
+    }
+    rt.connect_mcp().await;
+    for w in &rt.mcp_warnings {
+        eprintln!("warning: {}", w);
+    }
+    Ok(rt)
+}
+
+async fn start_chat(opts: &CommonOpts, resume: Option<String>) -> Result<i32> {
+    let mut rt = build_runtime(opts, resume.as_deref()).await?;
+    if rt.cfg.update.check_on_startup && rt.cfg.update.policy == "notify" {
+        let channel = rt.cfg.update.channel.clone();
+        tokio::spawn(async move {
+            if let Ok(info) =
+                axiom_core::update::check_for_update(axiom_core::VERSION, &channel).await
+            {
+                if info.update_available {
+                    eprintln!(
+                        "[axiom] update available: {} (run: axiom update install)",
+                        info.latest_version
+                    );
+                }
+            }
+        });
+    }
+    let use_inline = opts.inline
+        || std::env::var("AXIOM_TUI")
+            .map(|v| v == "0")
+            .unwrap_or(false)
+        || std::env::var("AXIOM_INLINE")
+            .map(|v| v == "1")
+            .unwrap_or(false)
+        || !std::io::stdout().is_terminal()
+        || rt.cfg.ui.inline;
+    if use_inline {
+        inline::run_inline(&mut rt, opts.yes).await
+    } else {
+        tui::run_tui(rt, opts.yes).await
     }
 }
 
-async fn startup() -> Result<()> {
-    use std::io::IsTerminal;
-    let config_path = AxiomConfig::default_config_path()?;
-    match startup::route_for_config_path(&config_path)? {
-        StartupRoute::Onboarding => {
-            if !std::io::stdin().is_terminal() {
-                eprintln!("Welcome to Axiom! Setup isn't complete yet.");
-                eprintln!("You're not in an interactive terminal, so I won't start the questionnaire here.");
-                eprintln!();
-                eprintln!("Next steps (pick one):");
-                eprintln!("  1. Run interactively:  axiom onboarding");
-                eprintln!("  2. Scripted setup:      axiom onboarding --non-interactive --provider groq --model <model> --workspace ~/Axiom --yes");
-                eprintln!("  3. Try offline first:   axiom onboarding --non-interactive --provider mock --workspace ./demo-workspace --yes");
-                eprintln!();
-                eprintln!("Then run `axiom doctor` to verify, and `axiom` to chat.");
-                return Ok(());
-            }
-            onboarding::run_onboarding_command(OnboardingCommand::default()).await?;
-            if startup::route_for_config_path(&config_path)? == StartupRoute::Chat {
-                chat::run_terminal_chat(chat::ChatOptions::default()).await
-            } else {
-                println!();
-                println!("You're almost there — provider setup is still incomplete.");
-                println!("Run `axiom onboarding` when you're ready, or `axiom doctor` to see what's missing.");
-                Ok(())
-            }
-        }
-        StartupRoute::Chat => chat(chat::ChatOptions::default()).await,
+pub(crate) fn compact_json(v: &serde_json::Value) -> String {
+    let s = v.to_string();
+    if s.chars().count() > 160 {
+        format!("{}…", s.chars().take(160).collect::<String>())
+    } else {
+        s
     }
 }
 
-async fn run_onboarding_then_doctor(command: OnboardingCommand) -> Result<()> {
-    onboarding::run_onboarding_command(command).await?;
-    doctor(false)
-}
-
-async fn chat(options: chat::ChatOptions) -> Result<()> {
-    let config_path = AxiomConfig::default_config_path()?;
-    if startup::route_for_config_path(&config_path)? == StartupRoute::Onboarding {
-        use std::io::IsTerminal;
-        println!("Welcome! Axiom needs a quick one-time setup before chat.");
-        if !std::io::stdin().is_terminal() {
-            println!("Non-interactive session detected, so I won't prompt here.");
-            println!("Run `axiom onboarding` in a terminal, or use:");
-            println!("  axiom onboarding --non-interactive --provider mock --workspace ./demo-workspace --yes");
-            return Ok(());
-        }
-        if chat::confirm("Start the 1-minute setup now?", true)? {
-            run_onboarding_then_doctor(OnboardingCommand::default()).await?;
-            if startup::route_for_config_path(&config_path)? == StartupRoute::Onboarding {
-                println!();
-                println!("Setup is still incomplete — no worries, you can resume anytime.");
-                println!("Run `axiom onboarding` when you're ready, or `axiom doctor` to see what's missing.");
-                return Ok(());
-            }
-        } else {
-            println!("No problem! Run `axiom onboarding` whenever you're ready.");
-            println!("Tip: `axiom doctor` shows what's missing.");
-            return Ok(());
-        }
-    }
-
-    chat::run_terminal_chat(options).await
-}
-
-#[cfg(test)]
-mod tests {
-    use axiom_core::ProviderConfig;
-
-    use super::*;
-
-    #[test]
-    fn provider_diagnostic_reports_no_auth_local_provider_as_ready() {
-        let mut config = AxiomConfig::default();
-        config.llm.active_provider = Some("ollama".to_string());
-        config.llm.active_model = Some("llama3.2".to_string());
-        config.providers.insert(
-            "ollama".to_string(),
-            ProviderConfig::OpenaiCompatible {
-                base_url: "http://localhost:11434/v1".to_string(),
-                api_key_env: None,
-                models_url: None,
-            },
-        );
-
-        let diagnostic = provider_diagnostic(&config);
-
-        assert_eq!(diagnostic.active, "ollama");
-        assert_eq!(diagnostic.model, "llama3.2");
-        assert_eq!(diagnostic.status, "ready (authentication not required)");
-    }
-
-    #[test]
-    fn provider_diagnostic_names_missing_key_without_exposing_a_value() {
-        let environment_variable = "AXIOM_TEST_MISSING_PROVIDER_KEY_D4A1A6";
-        std::env::remove_var(environment_variable);
-        let mut config = AxiomConfig::default();
-        config.llm.active_provider = Some("groq".to_string());
-        config.llm.active_model = Some("llama-3.3-70b-versatile".to_string());
-        config.providers.insert(
-            "groq".to_string(),
-            ProviderConfig::OpenaiCompatible {
-                base_url: "https://api.groq.com/openai/v1".to_string(),
-                api_key_env: Some(environment_variable.to_string()),
-                models_url: None,
-            },
-        );
-
-        let diagnostic = provider_diagnostic(&config);
-
-        assert!(
-            diagnostic.status == format!("missing credential: {environment_variable}")
-                || diagnostic.status.starts_with(&format!(
-                    "credential unavailable for {environment_variable}:"
-                )),
-            "unexpected diagnostic: {}",
-            diagnostic.status
-        );
-    }
-
-    #[test]
-    fn provider_diagnostic_rejects_unsafe_endpoint_and_credential_variable() {
-        let mut config = AxiomConfig::default();
-        config.llm.active_provider = Some("custom".to_string());
-        config.llm.active_model = Some("model".to_string());
-        config.providers.insert(
-            "custom".to_string(),
-            ProviderConfig::OpenaiCompatible {
-                base_url: "http://api.example.com/v1".to_string(),
-                api_key_env: Some("PATH".to_string()),
-                models_url: None,
-            },
-        );
-        assert!(provider_diagnostic(&config)
-            .status
-            .starts_with("provider endpoint is invalid:"));
-
-        let ProviderConfig::OpenaiCompatible { base_url, .. } =
-            config.providers.get_mut("custom").expect("custom provider")
-        else {
-            panic!("expected custom provider");
-        };
-        *base_url = "https://api.example.com/v1".to_string();
-        assert!(provider_diagnostic(&config)
-            .status
-            .starts_with("credential configuration is invalid:"));
-    }
-
-    #[tokio::test]
-    async fn provider_command_succeeds_when_config_file_does_not_exist() {
-        let dir = std::env::temp_dir().join(format!(
-            "axiom-provider-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("time")
-                .as_nanos()
-        ));
-        let config_path = dir.join("nested").join("config.toml");
-        assert!(!config_path.exists());
-
-        let provider_name = "LMStudio".to_string();
-        let chosen_model = "prism-ml/bonsai-27b".to_string();
-        let b_url = "https://subaka.ddns.net/v1/chat/completions".to_string();
-        let key_env = format!(
-            "{}_API_KEY",
-            provider_name.to_ascii_uppercase().replace('-', "_")
-        );
-        let setup = onboarding::ProviderSetup::OpenAiCompatible {
-            provider_name: provider_name.clone(),
-            base_url: b_url,
-            api_key_env: Some(key_env),
-            models_url: None,
-            default_model: chosen_model.clone(),
-        };
-
-        let mut config =
-            AxiomConfig::load_or_create(&config_path).expect("load_or_create succeeds");
-        onboarding::apply_provider_setup(&mut config, &setup);
-        config.llm.active_provider = Some(provider_name.clone());
-        config.llm.active_model = Some(chosen_model.clone());
-        config.agent.first_run_completed =
-            config.llm.active_provider.is_some() && config.llm.active_model.is_some();
-        config
-            .save_to_path(&config_path)
-            .expect("save_to_path succeeds");
-
-        assert!(config_path.exists());
-        let reloaded = AxiomConfig::load_from_path(&config_path).expect("load saved config");
-        assert_eq!(reloaded.llm.active_provider.as_deref(), Some("LMStudio"));
-        assert_eq!(
-            reloaded.llm.active_model.as_deref(),
-            Some("prism-ml/bonsai-27b")
-        );
-        assert!(reloaded.agent.first_run_completed);
-
-        let non_existent_session_config = dir.join("another_nested").join("config.toml");
-        let session = chat::ChatSession::load(&non_existent_session_config)
-            .expect("chat session loads or creates");
-        assert!(non_existent_session_config.exists());
-        assert_eq!(session.config_path, non_existent_session_config);
-
-        let _ = std::fs::remove_dir_all(dir);
-    }
+pub(crate) fn preview_lines(text: &str, max: usize) -> String {
+    text.lines().take(max).collect::<Vec<_>>().join("\n")
 }
