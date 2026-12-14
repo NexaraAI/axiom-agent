@@ -10,6 +10,7 @@ Unicode True
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
+!include "LogicLib.nsh"
 
 Name "Axiom Agent"
 OutFile "Axiom-Setup-${VERSION}-x86_64.exe"
@@ -44,7 +45,6 @@ Section "Axiom Agent" SecMain
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AxiomAgent" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AxiomAgent" "Publisher" "DemonZ Development"
 
-  ${StrStr} $0 $CMDLINE ""
   ReadRegStr $1 HKCU "Environment" "PATH"
   ${If} $1 == ""
     WriteRegExpandStr HKCU "Environment" "PATH" "$INSTDIR"
@@ -62,22 +62,52 @@ Section "Axiom Agent" SecMain
   WriteUninstaller "$INSTDIR\uninstall.exe"
 SectionEnd
 
+Function RemoveFromPath
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  ${StrStr} $2 $R0 ";$R1"
+  ${If} $2 != ""
+    ${StrLen} $3 $R0
+    ${StrLen} $4 $2
+    IntOp $3 $3 - $4
+    StrLen $4 $R1
+    IntOp $3 $3 - $4
+    IntOp $3 $3 - 1
+    StrCpy $4 $R0 $3
+    StrCpy $R0 "$4$2"
+  ${Else}
+    ${StrStr} $2 $R0 "$R1;"
+    ${If} $2 != ""
+      ${StrLen} $3 $R0
+      ${StrLen} $4 $2
+      IntOp $3 $3 - $4
+      StrLen $4 $R1
+      IntOp $3 $3 - $4
+      IntOp $3 $3 - 1
+      StrCpy $4 $R0 $3
+      StrCpy $R0 "$4$2"
+    ${ElseIf} $R0 == $R1
+      StrCpy $R0 ""
+    ${EndIf}
+  ${EndIf}
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+FunctionEnd
+
 Section "Uninstall"
   Delete "$DESKTOP\Axiom Agent.lnk"
   Delete "$SMPROGRAMS\Axiom Agent\Axiom Agent.lnk"
   RMDir "$SMPROGRAMS\Axiom Agent"
 
-  ReadRegStr $1 HKCU "Environment" "PATH"
-  ${If} $1 != ""
-    ${StrStr} $2 $1 ";$INSTDIR"
-    ${If} $2 != ""
-      WriteRegExpandStr HKCU "Environment" "PATH" $2
-    ${Else}
-      ${StrStr} $2 $1 "$INSTDIR;"
-      ${If} $2 != ""
-        WriteRegExpandStr HKCU "Environment" "PATH" $2
-      ${EndIf}
-    ${EndIf}
+  ReadRegStr $R0 HKCU "Environment" "PATH"
+  ${If} $R0 != ""
+    StrCpy $R1 "$INSTDIR"
+    Call RemoveFromPath
+    WriteRegExpandStr HKCU "Environment" "PATH" $R0
   ${EndIf}
 
   Delete "$INSTDIR\axiom.exe"
