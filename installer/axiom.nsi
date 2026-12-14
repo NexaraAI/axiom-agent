@@ -10,6 +10,7 @@ Unicode True
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
+!include "StrFunc.nsh"
 !include "LogicLib.nsh"
 
 Name "Axiom Agent"
