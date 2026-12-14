@@ -38,6 +38,12 @@ enum UiMsg {
         runtime: ChatRuntime,
         output: String,
     },
+    UpdateAvailable(axiom_core::update::UpdateInfo),
+    UpdateNone(String),
+    UpdateFinished {
+        runtime: ChatRuntime,
+        message: String,
+    },
     ModelsFetched {
         list: Vec<String>,
         provider: String,
@@ -117,6 +123,11 @@ const PALETTE_ACTIONS: &[(&str, &str, &str)] = &[
     ("export", "Export session", "markdown file"),
     ("doctor", "Run doctor", "diagnostics"),
     ("cost", "Show cost", "tokens and spend"),
+    (
+        "update",
+        "Update Axiom…",
+        "check and install the latest version",
+    ),
     ("quit", "Exit Axiom", "leave the TUI"),
 ];
 
@@ -178,6 +189,8 @@ pub struct App {
     last_selected_skills: Vec<String>,
     toasts: Vec<(String, std::time::Instant)>,
     ui_tx: Option<mpsc::Sender<UiMsg>>,
+    pending_update_info: Option<axiom_core::update::UpdateInfo>,
+    update_available: Option<String>,
 }
 
 pub async fn run_tui(runtime: ChatRuntime, auto_approve: bool) -> Result<i32> {
@@ -225,6 +238,8 @@ pub async fn run_tui(runtime: ChatRuntime, auto_approve: bool) -> Result<i32> {
         last_selected_skills: Vec::new(),
         toasts: Vec::new(),
         ui_tx: None,
+        pending_update_info: None,
+        update_available: None,
     };
     app.todos = app
         .runtime
@@ -276,6 +291,16 @@ impl App {
         loop {
             while let Ok(msg) = ui_rx.try_recv() {
                 self.handle_msg(msg, &ui_tx);
+            }
+            if self.update_available.is_none() {
+                let ready = self
+                    .runtime
+                    .as_ref()
+                    .and_then(|rt| rt.pending_update.lock().ok().and_then(|mut g| g.take()));
+                if let Some(version) = ready {
+                    self.update_available = Some(version.clone());
+                    self.push_toast(format!("update available: {} — run /update", version));
+                }
             }
             terminal.draw(|f| self.render(f))?;
             if self.quit {
@@ -391,7 +416,86 @@ impl App {
             UiMsg::ModelsError { message } => {
                 self.entries.push(Entry::Notice(message));
             }
+            UiMsg::UpdateAvailable(info) => {
+                self.open_update_approval(info);
+            }
+            UiMsg::UpdateNone(message) => {
+                self.entries.push(Entry::Notice(message));
+            }
+            UiMsg::UpdateFinished { runtime, message } => {
+                self.busy = false;
+                self.runtime = Some(runtime);
+                self.update_available = None;
+                self.sync_theme_and_todos();
+                self.push_toast("update installed — restart Axiom".into());
+                self.entries.push(Entry::Output(message));
+            }
         }
+    }
+
+    fn open_update_approval(&mut self, info: axiom_core::update::UpdateInfo) {
+        let file_label = if info.file_name.is_empty() {
+            info.download_url.clone()
+        } else {
+            info.file_name.clone()
+        };
+        let summary = format!(
+            "install axiom-agent {} ({}) — restart Axiom afterwards",
+            info.latest_version, file_label
+        );
+        let diff = if info.notes.trim().is_empty() {
+            None
+        } else {
+            Some(axiom_core::context::cap_chars(&info.notes, 1800))
+        };
+        self.pending_update_info = Some(info);
+        let (tx, _rx) = oneshot::channel();
+        self.modal = Some(Modal::Approval {
+            request: ApprovalRequest {
+                tool: "self_update".into(),
+                summary,
+                effect: "write",
+                diff,
+                path: None,
+            },
+            responder: tx,
+            scroll: 0,
+        });
+    }
+
+    fn spawn_update_install(&mut self) {
+        let Some(info) = self.pending_update_info.take() else {
+            return;
+        };
+        let Some(rt) = self.runtime.take() else {
+            self.pending_update_info = Some(info);
+            return;
+        };
+        let Some(tx) = self.ui_tx.clone() else {
+            self.runtime = Some(rt);
+            self.pending_update_info = Some(info);
+            return;
+        };
+        self.busy = true;
+        self.entries.push(Entry::Notice(format!(
+            "downloading axiom-agent {} …",
+            info.latest_version
+        )));
+        tokio::spawn(async move {
+            let message = match axiom_core::update::download_and_install(&info).await {
+                Ok(detail) => format!(
+                    "updated to axiom-agent {} — restart Axiom to finish ({})",
+                    info.latest_version, detail
+                ),
+                Err(e) => format!("update failed: {}", e),
+            };
+            let _ = tx
+                .send(UiMsg::UpdateFinished {
+                    runtime: rt,
+                    message,
+                })
+                .await;
+        });
     }
 
     fn sync_theme_and_todos(&mut self) {
@@ -851,8 +955,14 @@ impl App {
         if let Some((decision, responder)) = action {
             let _ = responder.send(decision);
             let is_commit = self.commit_pending.is_some();
+            let is_update = self.pending_update_info.is_some();
             self.modal = None;
-            if is_commit && decision != ApprovalDecision::Deny {
+            if is_update && decision != ApprovalDecision::Deny {
+                self.spawn_update_install();
+            } else if is_update {
+                self.pending_update_info = None;
+                self.entries.push(Entry::Notice("update cancelled".into()));
+            } else if is_commit && decision != ApprovalDecision::Deny {
                 self.run_pending_commit();
             } else if is_commit {
                 self.commit_pending = None;
@@ -979,6 +1089,39 @@ impl App {
                         .push(Entry::Output(crate::commands::cost_text(rt)));
                 }
             }
+            "update" => {
+                let Some(tx) = self.ui_tx.clone() else {
+                    return;
+                };
+                let channel = self
+                    .runtime
+                    .as_ref()
+                    .map(|rt| rt.cfg.update.channel.clone())
+                    .unwrap_or_else(|| "stable".into());
+                self.push_toast("checking for updates…".into());
+                tokio::spawn(async move {
+                    match axiom_core::update::check_for_update(axiom_core::VERSION, &channel).await
+                    {
+                        Ok(info) if info.update_available => {
+                            let _ = tx.send(UiMsg::UpdateAvailable(info)).await;
+                        }
+                        Ok(info) => {
+                            let _ = tx
+                                .send(UiMsg::UpdateNone(format!(
+                                    "axiom-agent {} is up to date (latest {})",
+                                    axiom_core::VERSION,
+                                    info.latest_version
+                                )))
+                                .await;
+                        }
+                        Err(e) => {
+                            let _ = tx
+                                .send(UiMsg::UpdateNone(format!("update check failed: {}", e)))
+                                .await;
+                        }
+                    }
+                });
+            }
             "quit" => self.quit = true,
             _ => {}
         }
@@ -1073,6 +1216,9 @@ impl App {
                 Ok(SlashResult::Turn { prompt, mode }) => {
                     self.entries.push(Entry::User(prompt.clone()));
                     self.spawn_turn(prompt, mode, true, false, ui_tx.clone(), auto_approve);
+                }
+                Ok(SlashResult::ConfirmUpdate(info)) => {
+                    self.open_update_approval(info);
                 }
                 Ok(SlashResult::DraftCommit) => {
                     let prompt = "Write exactly one git commit subject line (max 72 chars) for the current uncommitted changes. Output only the subject line, no quotes, no preamble.".to_string();
@@ -1826,7 +1972,7 @@ impl App {
             .and_then(|rt| rt.cfg.agent.estimate_cost(&rt.session.usage))
             .map(|c| format!(" · ${:.4}", c))
             .unwrap_or_default();
-        let line = Line::from(vec![
+        let mut spans = vec![
             Span::styled(format!(" {} ", mode_label.to_uppercase()), mode_style),
             Span::styled(format!(" {} · {} ", provider, model), theme.dim()),
             Span::styled(
@@ -1844,8 +1990,15 @@ impl App {
                 ),
                 theme.dim(),
             ),
-            Span::styled(spinner, theme.fg(theme.accent2)),
-        ]);
+        ];
+        if let Some(version) = &self.update_available {
+            spans.push(Span::styled(
+                format!(" update {} ready (/update) ", version),
+                theme.bold(theme.accent2),
+            ));
+        }
+        spans.push(Span::styled(spinner, theme.fg(theme.accent2)));
+        let line = Line::from(spans);
         let right_text = match &self.runtime {
             Some(rt) => {
                 let branch = axiom_core::context::git_branch(&rt.workspace).unwrap_or_default();

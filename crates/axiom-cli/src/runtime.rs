@@ -24,6 +24,7 @@ pub struct ChatRuntime {
     pub mcp: Option<Arc<McpPool>>,
     pub mcp_warnings: Vec<String>,
     pub last_selected_skills: Vec<String>,
+    pub pending_update: Arc<Mutex<Option<String>>>,
 }
 
 impl ChatRuntime {
@@ -46,6 +47,7 @@ impl ChatRuntime {
             mcp: None,
             mcp_warnings: Vec::new(),
             last_selected_skills: Vec::new(),
+            pending_update: Arc::new(Mutex::new(None)),
         })
     }
 

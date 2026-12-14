@@ -34,6 +34,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("theme", "switch theme: ember|ash|mono|high_contrast|none"),
     ("export", "export this session as markdown"),
     ("doctor", "run diagnostics"),
+    ("update", "check for a new Axiom version and install it"),
     ("multi", "enter multiline input (inline mode)"),
     ("exit", "leave Axiom"),
 ];
@@ -57,6 +58,7 @@ pub enum SlashResult {
     DraftCommit,
     ThemeChanged,
     Multi,
+    ConfirmUpdate(axiom_core::update::UpdateInfo),
 }
 
 pub fn parse_slash(input: &str) -> Option<(String, String)> {
@@ -291,6 +293,16 @@ pub async fn handle_slash(
             Ok(SlashResult::Message(format!("exported session to {}", path.display())))
         }
         "doctor" => Ok(SlashResult::Message(crate::commands::doctor_text(runtime))),
+        "update" => {
+            match axiom_core::update::check_for_update(axiom_core::VERSION, &runtime.cfg.update.channel).await {
+                Ok(info) if info.update_available => Ok(SlashResult::ConfirmUpdate(info)),
+                Ok(info) => Ok(SlashResult::Message(format!(
+                    "axiom-agent {} is up to date (latest {})",
+                    axiom_core::VERSION, info.latest_version
+                ))),
+                Err(e) => Ok(SlashResult::Message(format!("update check failed: {}", e))),
+            }
+        }
         _ => Ok(SlashResult::Message(format!("unknown command /{} — try /help", cmd))),
     }
 }

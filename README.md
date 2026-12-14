@@ -16,6 +16,14 @@ Axiom is a terminal coding agent written in Rust. It streams model responses, re
 
 ## Install
 
+Setup files from the [latest release](https://github.com/NexaraAI/axiom-agent/releases/latest):
+
+- **Windows**: run `Axiom-Setup-<version>-x86_64.exe` — installs to `%LOCALAPPDATA%\Programs\Axiom`, adds `axiom` to your PATH, and creates Start menu/desktop shortcuts. Uninstall any time from Windows Settings.
+- **macOS**: open `Axiom-Setup-<version>-<arch>.dmg` and drag **Axiom** to Applications, then run `axiom` from Terminal (Apple silicon and Intel builds provided).
+- **Linux**: extract `axiom-linux-x86_64.tar.gz` and run `./install.sh` (installs to `~/.local/bin`), or use the standalone `axiom-installer-linux.sh`.
+
+Or via npm:
+
 ```bash
 npm install -g axiom-agent
 axiom
@@ -128,7 +136,7 @@ Themes: **ember** (default, warm charcoal + ember orange), **ash** (cool slate b
 
 ## Updates
 
-`axiom update status|check|install|rollback|set-channel|set-policy` manages self-updates via the DemonZ updates API with checksum verification and rollback backups. Channels: `stable`, `nightly`.
+Axiom checks for updates on startup (background, non-blocking) and shows a badge in the status bar when a new version is ready. In chat, `/update` checks, asks for approval, then downloads, checksum-verifies, and installs in place — restart Axiom to finish. From the shell: `axiom update status|check|install|rollback|set-channel|set-policy`. Updates come from the DemonZ updates API with SHA-256 verification and rollback backups. Channels: `stable`, `nightly`.
 
 ## Development
 

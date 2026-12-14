@@ -22,9 +22,11 @@ jobs:
           - os: macos-latest
             target: x86_64-apple-darwin
             asset: axiom-mac-x86_64
+            dmg_arch: x86_64
           - os: macos-latest
             target: aarch64-apple-darwin
             asset: axiom-mac-arm64
+            dmg_arch: arm64
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -40,10 +42,61 @@ jobs:
           if [ -f "target/${{ matrix.target }}/release/axiom.exe" ]; then SRC="target/${{ matrix.target }}/release/axiom.exe"; fi
           cp "$SRC" "dist/${{ matrix.asset }}"
           if [ "${{ matrix.asset }}" = "axiom-windows-x86_64.exe" ]; then cp "dist/${{ matrix.asset }}" dist/axiom-update.exe; fi
+      - name: Build Windows setup
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          choco install nsis --yes --limit-output
+          mkdir -p installer/stage
+          cp "dist/axiom-windows-x86_64.exe" installer/stage/axiom.exe
+          cp installer/axiom.ico installer/stage/axiom.ico
+          VERSION="${GITHUB_REF_NAME#v}"
+          "/c/Program Files (x86)/NSIS/makensis.exe" -DVERSION="$VERSION" installer/axiom.nsi
+          cp "Axiom-Setup-${VERSION}-x86_64.exe" dist/
+      - name: Build macOS setup
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          rm -rf Axiom.app staging
+          mkdir -p Axiom.app/Contents/MacOS staging
+          cp "dist/${{ matrix.asset }}" Axiom.app/Contents/MacOS/axiom
+          chmod +x Axiom.app/Contents/MacOS/axiom
+          cat > Axiom.app/Contents/Info.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Axiom</string>
+            <key>CFBundleDisplayName</key><string>Axiom Agent</string>
+            <key>CFBundleExecutable</key><string>axiom</string>
+            <key>CFBundleIdentifier</key><string>com.demonz.axiom</string>
+            <key>CFBundleVersion</key><string>${TAG#v}</string>
+            <key>CFBundleShortVersionString</key><string>${TAG#v}</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+          </dict>
+          </plist>
+          PLIST
+          cp -R Axiom.app staging/
+          ln -s /Applications staging/Applications
+          hdiutil create -volname "Axiom" -srcfolder staging -ov -format UDZO "dist/Axiom-Setup-${TAG}-${{ matrix.dmg_arch }}.dmg"
+      - name: Build Linux tarball
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          rm -rf pkg && mkdir -p pkg
+          cp "dist/axiom-linux-x86_64" pkg/axiom
+          cp installer/install.sh pkg/install.sh
+          chmod +x pkg/axiom pkg/install.sh
+          tar -czf dist/axiom-linux-x86_64.tar.gz -C pkg axiom install.sh
+          cp installer/install.sh dist/axiom-installer-linux.sh
+          chmod +x dist/axiom-installer-linux.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
-          path: dist/axiom*
+          path: |
+            dist/axiom*
+            dist/Axiom*
 
   publish:
     name: publish release
@@ -61,7 +114,7 @@ jobs:
         run: |
           cd dist
           chmod +x axiom-* || true
-          sha256sum axiom-* > SHA256SUMS
+          sha256sum axiom-* Axiom-* > SHA256SUMS
           cp SHA256SUMS sha256sums.txt
           cat SHA256SUMS
       - name: Create release
@@ -69,5 +122,6 @@ jobs:
         with:
           files: |
             dist/axiom-*
+            dist/Axiom-*
             dist/SHA256SUMS
             dist/sha256sums.txt

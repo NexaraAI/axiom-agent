@@ -131,6 +131,35 @@ pub async fn run_inline(runtime: &mut ChatRuntime, auto_approve: bool) -> Result
                     }
                     continue;
                 }
+                Ok(SlashResult::ConfirmUpdate(info)) => {
+                    let file_label = if info.file_name.is_empty() {
+                        info.download_url.clone()
+                    } else {
+                        info.file_name.clone()
+                    };
+                    let decision = approver
+                        .approve(axiom_core::tools::ApprovalRequest {
+                            tool: "self_update".into(),
+                            summary: format!(
+                                "install axiom-agent {} ({}) — restart Axiom afterwards",
+                                info.latest_version, file_label
+                            ),
+                            effect: "write",
+                            diff: None,
+                            path: None,
+                        })
+                        .await;
+                    if decision == axiom_core::tools::ApprovalDecision::Deny {
+                        println!("update cancelled");
+                        continue;
+                    }
+                    eprintln!("downloading axiom-agent {} …", info.latest_version);
+                    match axiom_core::update::download_and_install(&info).await {
+                        Ok(message) => println!("{}", message),
+                        Err(e) => eprintln!("update failed: {}", e),
+                    }
+                    continue;
+                }
                 Ok(SlashResult::Multi) => continue,
                 Err(e) => {
                     eprintln!("error: {}", e);

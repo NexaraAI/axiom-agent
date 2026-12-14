@@ -771,21 +771,6 @@ async fn build_runtime(opts: &CommonOpts, resume: Option<&str>) -> Result<runtim
 
 async fn start_chat(opts: &CommonOpts, resume: Option<String>) -> Result<i32> {
     let mut rt = build_runtime(opts, resume.as_deref()).await?;
-    if rt.cfg.update.check_on_startup && rt.cfg.update.policy == "notify" {
-        let channel = rt.cfg.update.channel.clone();
-        tokio::spawn(async move {
-            if let Ok(info) =
-                axiom_core::update::check_for_update(axiom_core::VERSION, &channel).await
-            {
-                if info.update_available {
-                    eprintln!(
-                        "[axiom] update available: {} (run: axiom update install)",
-                        info.latest_version
-                    );
-                }
-            }
-        });
-    }
     let use_inline = opts.inline
         || std::env::var("AXIOM_TUI")
             .map(|v| v == "0")
@@ -795,6 +780,36 @@ async fn start_chat(opts: &CommonOpts, resume: Option<String>) -> Result<i32> {
             .unwrap_or(false)
         || !std::io::stdout().is_terminal()
         || rt.cfg.ui.inline;
+    if rt.cfg.update.check_on_startup && rt.cfg.update.policy != "off" {
+        let channel = rt.cfg.update.channel.clone();
+        if use_inline {
+            tokio::spawn(async move {
+                if let Ok(info) =
+                    axiom_core::update::check_for_update(axiom_core::VERSION, &channel).await
+                {
+                    if info.update_available {
+                        eprintln!(
+                            "[axiom] update available: {} — run /update in chat or `axiom update install`",
+                            info.latest_version
+                        );
+                    }
+                }
+            });
+        } else {
+            let slot = rt.pending_update.clone();
+            tokio::spawn(async move {
+                if let Ok(info) =
+                    axiom_core::update::check_for_update(axiom_core::VERSION, &channel).await
+                {
+                    if info.update_available {
+                        if let Ok(mut guard) = slot.lock() {
+                            *guard = Some(info.latest_version.clone());
+                        }
+                    }
+                }
+            });
+        }
+    }
     if use_inline {
         inline::run_inline(&mut rt, opts.yes).await
     } else {

@@ -210,7 +210,7 @@ pub struct UpdateConfig {
     pub channel: String,
     #[serde(default = "d_policy")]
     pub policy: String,
-    #[serde(default = "d_true")]
+    #[serde(default = "d_true_upd")]
     pub check_on_startup: bool,
 }
 
@@ -220,13 +220,16 @@ fn d_channel() -> String {
 fn d_policy() -> String {
     "notify".into()
 }
+fn d_true_upd() -> bool {
+    true
+}
 
 impl Default for UpdateConfig {
     fn default() -> Self {
         Self {
             channel: d_channel(),
             policy: d_policy(),
-            check_on_startup: false,
+            check_on_startup: true,
         }
     }
 }
