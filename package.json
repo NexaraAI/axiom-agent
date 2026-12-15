@@ -1,6 +1,6 @@
 {
   "name": "axiom-agent",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Axiom — a terminal coding agent with a full-screen TUI, streaming tools, and multi-provider support.",
   "license": "MIT",
   "repository": {

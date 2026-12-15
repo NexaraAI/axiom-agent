@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.2
+
+Hotfix. Missing API keys now fail fast with actionable guidance (which env var to set, or `axiom auth login <provider>`) instead of a raw provider 401, and provider 401/403 responses append a key hint. Web fetching follows up to five validated HTTPS redirects, rejects blocked redirect targets, streams with a 1 MB cap, and converts pages to readable text with titles, headings, lists, links, and code blocks. File reads now lead with the path, total line count, and shown range so large files are navigable by offset and limit.
+
 ## 2.0.1
 
 Hotfix. Fixes a crash in the TUI when pressing Backspace at the end of the prompt (the backspace handler deleted the character at the cursor instead of before it, and panicked at end of input). Delete at the end of input is now a safe no-op as well, covered by unit tests including multibyte characters.

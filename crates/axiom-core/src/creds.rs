@@ -1,4 +1,38 @@
 use crate::config::{ProviderKind, ProviderProfile};
+use anyhow::Result;
+
+pub fn key_required(profile: &ProviderProfile) -> bool {
+    match profile.kind {
+        ProviderKind::Mock | ProviderKind::Ollama => false,
+        ProviderKind::Anthropic | ProviderKind::Gemini => true,
+        ProviderKind::OpenAiCompat => {
+            let lower = profile.base_url.to_ascii_lowercase();
+            !(lower.contains("localhost") || lower.contains("127.0.0.1") || lower.contains("[::1]"))
+        }
+    }
+}
+
+pub fn ensure_key(
+    provider_id: &str,
+    profile: &ProviderProfile,
+    key: &Option<String>,
+) -> Result<()> {
+    if key_required(profile) && key.as_ref().map(|k| k.trim().is_empty()).unwrap_or(true) {
+        let env_name = profile.api_key_env.clone().unwrap_or_else(|| {
+            format!(
+                "AXIOM_{}_API_KEY",
+                provider_id.to_ascii_uppercase().replace('-', "_")
+            )
+        });
+        anyhow::bail!(
+            "no API key found for provider '{}'. Set ${} in your environment or store one with `axiom auth login {}` (saved in your OS keychain), then retry. See `axiom auth status` for where keys are loaded from.",
+            provider_id,
+            env_name,
+            provider_id
+        );
+    }
+    Ok(())
+}
 
 pub fn resolve_key(provider_id: &str, profile: &ProviderProfile) -> Option<String> {
     if let Some(env_name) = &profile.api_key_env {

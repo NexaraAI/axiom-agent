@@ -273,6 +273,49 @@ fn corrupt_config_falls_back_instead_of_bricking() {
 }
 
 #[test]
+fn missing_key_gives_guidance() {
+    let fx = Fixture::new("keyless");
+    fx.onboard_mock();
+    let (ok, _, err) = fx.run(&["provider", "add", "nvidia"]);
+    assert!(ok, "provider add failed: {}", err);
+    let out = Command::new(env!("CARGO_BIN_EXE_axiom"))
+        .args([
+            "--provider",
+            "nvidia",
+            "run",
+            "echo:hi",
+            "--workspace",
+            fx.ws.to_str().unwrap(),
+        ])
+        .current_dir(&fx.ws)
+        .env("AXIOM_HOME", &fx.home)
+        .env_remove("NVIDIA_API_KEY")
+        .env_remove("AXIOM_NVIDIA_API_KEY")
+        .output()
+        .expect("running axiom binary");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !out.status.success(),
+        "expected failure without a key: {}",
+        combined
+    );
+    assert!(
+        combined.contains("NVIDIA_API_KEY"),
+        "expected env var guidance: {}",
+        combined
+    );
+    assert!(
+        combined.contains("auth login"),
+        "expected auth login guidance: {}",
+        combined
+    );
+}
+
+#[test]
 fn code_scan_lists_files() {
     let fx = Fixture::new("scan");
     let (ok, stdout, err) = fx.run(&["code", "--scan", "--workspace", fx.ws.to_str().unwrap()]);

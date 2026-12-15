@@ -12,6 +12,7 @@ pub struct OpenAiCompat {
     model: String,
     api_key: Option<String>,
     headers: std::collections::BTreeMap<String, String>,
+    key_env: Option<String>,
 }
 
 impl OpenAiCompat {
@@ -22,6 +23,7 @@ impl OpenAiCompat {
             model: profile.model.clone(),
             api_key,
             headers: profile.headers.clone(),
+            key_env: profile.api_key_env.clone(),
         }
     }
 
@@ -29,7 +31,7 @@ impl OpenAiCompat {
         ProviderProfile {
             kind: crate::config::ProviderKind::OpenAiCompat,
             base_url: self.base_url.clone(),
-            api_key_env: None,
+            api_key_env: self.key_env.clone(),
             model: self.model.clone(),
             headers: self.headers.clone(),
             enabled: true,
@@ -81,9 +83,10 @@ impl Provider for OpenAiCompat {
                     let status = resp.status();
                     let text = resp.text().await.unwrap_or_default();
                     last_err = format!(
-                        "provider returned {}: {}",
+                        "provider returned {}: {}{}",
                         status,
-                        crate::context::cap_chars(&text, 600)
+                        crate::context::cap_chars(&text, 600),
+                        super::auth_hint(&self.id, &self.key_env, status.as_u16())
                     );
                     if !(status == reqwest::StatusCode::TOO_MANY_REQUESTS
                         || status.is_server_error())

@@ -36,11 +36,29 @@ pub fn trim_base(base: &str) -> String {
     base.trim_end_matches('/').to_string()
 }
 
+pub fn auth_hint(provider_id: &str, key_env: &Option<String>, status: u16) -> String {
+    if status == 401 || status == 403 {
+        let env_name = key_env.clone().unwrap_or_else(|| {
+            format!(
+                "AXIOM_{}_API_KEY",
+                provider_id.to_ascii_uppercase().replace('-', "_")
+            )
+        });
+        format!(
+            " (this looks like a key problem: check ${} or run `axiom auth login {}`)",
+            env_name, provider_id
+        )
+    } else {
+        String::new()
+    }
+}
+
 pub fn create_provider(
     id: &str,
     profile: &ProviderProfile,
     api_key: Option<String>,
 ) -> Result<Box<dyn Provider>> {
+    crate::creds::ensure_key(id, profile, &api_key)?;
     match profile.kind {
         ProviderKind::OpenAiCompat => Ok(Box::new(openai::OpenAiCompat::new(id, profile, api_key))),
         ProviderKind::Anthropic => Ok(Box::new(anthropic::Anthropic::new(id, profile, api_key))),
@@ -61,6 +79,7 @@ pub async fn fetch_models(
     profile: &ProviderProfile,
     api_key: Option<String>,
 ) -> Result<Vec<ModelInfo>> {
+    crate::creds::ensure_key(id, profile, &api_key)?;
     match profile.kind {
         ProviderKind::Mock => Ok(vec![
             ModelInfo {

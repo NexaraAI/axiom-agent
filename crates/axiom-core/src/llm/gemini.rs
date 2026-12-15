@@ -11,6 +11,7 @@ pub struct Gemini {
     base_url: String,
     model: String,
     api_key: Option<String>,
+    key_env: Option<String>,
 }
 
 impl Gemini {
@@ -20,6 +21,7 @@ impl Gemini {
             base_url: trim_base(&profile.base_url),
             model: profile.model.clone(),
             api_key,
+            key_env: profile.api_key_env.clone(),
         }
     }
 }
@@ -67,9 +69,10 @@ impl Provider for Gemini {
                     let status = resp.status();
                     let text = resp.text().await.unwrap_or_default();
                     last_err = format!(
-                        "gemini returned {}: {}",
+                        "gemini returned {}: {}{}",
                         status,
-                        crate::context::cap_chars(&text, 600)
+                        crate::context::cap_chars(&text, 600),
+                        super::auth_hint(&self.id, &self.key_env, status.as_u16())
                     );
                     if !(status == reqwest::StatusCode::TOO_MANY_REQUESTS
                         || status.is_server_error())
