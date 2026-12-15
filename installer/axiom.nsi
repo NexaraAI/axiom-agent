@@ -62,7 +62,7 @@ Function StrStr2
   Pop $R1
 FunctionEnd
 
-Function RemoveFromPath
+Function un.RemoveFromPath
   Push $R2
   Push $R3
   Push $R4
@@ -146,7 +146,7 @@ Section "Uninstall"
   ReadRegStr $R0 HKCU "Environment" "PATH"
   ${If} $R0 != ""
     StrCpy $R1 "$INSTDIR"
-    Call RemoveFromPath
+    Call un.RemoveFromPath
     WriteRegExpandStr HKCU "Environment" "PATH" $R0
   ${EndIf}
 
