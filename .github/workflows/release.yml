@@ -52,7 +52,7 @@ jobs:
           cp installer/axiom.ico installer/stage/axiom.ico
           VERSION="${GITHUB_REF_NAME#v}"
           "/c/Program Files (x86)/NSIS/makensis.exe" -DVERSION="$VERSION" installer/axiom.nsi
-          cp "Axiom-Setup-${VERSION}-x86_64.exe" dist/
+          cp "Axiom-Setup-${VERSION}-x86_64.exe" dist/ 2>/dev/null || cp "installer/Axiom-Setup-${VERSION}-x86_64.exe" dist/
       - name: Build macOS setup
         if: matrix.os == 'macos-latest'
         shell: bash
