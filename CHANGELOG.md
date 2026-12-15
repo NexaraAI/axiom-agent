@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.3
+
+Hotfix. OS keychain storage now uses the real platform credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service via the keyring crate platform backends). Previously saves went to an in-memory store and vanished when the process exited, so `axiom auth login` appeared to succeed while later runs still reported a missing key. Starting Axiom with a keyless active provider now falls back to the offline mock provider for that session with a warning, instead of exiting before you can add a key with `/key`.
+
 ## 2.0.2
 
 Hotfix. Missing API keys now fail fast with actionable guidance (which env var to set, or `axiom auth login <provider>`) instead of a raw provider 401, and provider 401/403 responses append a key hint. Web fetching follows up to five validated HTTPS redirects, rejects blocked redirect targets, streams with a 1 MB cap, and converts pages to readable text with titles, headings, lists, links, and code blocks. File reads now lead with the path, total line count, and shown range so large files are navigable by offset and limit. The TUI can now manage providers without leaving the session: selecting a provider without a key opens a masked key entry that stores the key in the OS keychain and switches, `/key` sets a key for any provider, and Add provider (command palette or `/provider add`) configures a preset and walks through key setup.

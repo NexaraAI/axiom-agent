@@ -331,7 +331,7 @@ async fn run() -> Result<i32> {
             resume,
         }) => {
             let text = prompt.join(" ");
-            let mut rt = build_runtime(&common, resume.as_deref()).await?;
+            let mut rt = build_runtime(&common, resume.as_deref(), false).await?;
             let fmt = if stream_json {
                 headless::OutFormat::StreamJson
             } else if json {
@@ -376,7 +376,7 @@ async fn run() -> Result<i32> {
             }
             match prompt {
                 Some(text) => {
-                    let mut rt = build_runtime(&common, None).await?;
+                    let mut rt = build_runtime(&common, None, false).await?;
                     let mode = if plan_only || !apply {
                         Mode::Plan
                     } else {
@@ -733,7 +733,11 @@ async fn ensure_configured(
     Ok(cfg.active_provider.clone())
 }
 
-async fn build_runtime(opts: &CommonOpts, resume: Option<&str>) -> Result<runtime::ChatRuntime> {
+async fn build_runtime(
+    opts: &CommonOpts,
+    resume: Option<&str>,
+    allow_mock_fallback: bool,
+) -> Result<runtime::ChatRuntime> {
     let mut cfg = load_config()?;
     let pid = ensure_configured(&mut cfg, opts).await?;
     if let Some(model) = &opts.model {
@@ -758,7 +762,40 @@ async fn build_runtime(opts: &CommonOpts, resume: Option<&str>) -> Result<runtim
         .cloned()
         .context("active provider missing")?;
     let session = runtime::load_or_create_session(&cfg, &workspace, &pid, &profile.model, resume)?;
-    let mut rt = runtime::ChatRuntime::new(cfg, workspace, pid, profile, session)?;
+    let key_missing = axiom_core::creds::key_required(&profile)
+        && axiom_core::creds::resolve_key(&pid, &profile).is_none();
+    let mut rt = if allow_mock_fallback && opts.provider.is_none() && key_missing {
+        let env_name = profile.api_key_env.clone().unwrap_or_else(|| {
+            format!(
+                "AXIOM_{}_API_KEY",
+                pid.to_ascii_uppercase().replace('-', "_")
+            )
+        });
+        eprintln!(
+            "warning: no API key found for provider '{}'. Set ${} in your environment or store one with `axiom auth login {}` (saved in your OS keychain).",
+            pid, env_name, pid
+        );
+        eprintln!(
+            "warning: starting this session with the offline mock provider. Add a key with /key, then switch with /provider."
+        );
+        let mock_preset = presets()
+            .into_iter()
+            .find(|p| p.id == "mock")
+            .expect("mock preset exists");
+        let mock_profile = profile_from_preset(&mock_preset);
+        let mut fallback_session = session.clone();
+        fallback_session.provider = "mock".into();
+        fallback_session.model = mock_profile.model.clone();
+        runtime::ChatRuntime::new(
+            cfg,
+            workspace,
+            "mock".to_string(),
+            mock_profile,
+            fallback_session,
+        )?
+    } else {
+        runtime::ChatRuntime::new(cfg, workspace, pid, profile, session)?
+    };
     if opts.plan {
         rt.session.mode = Mode::Plan;
     }
@@ -770,7 +807,7 @@ async fn build_runtime(opts: &CommonOpts, resume: Option<&str>) -> Result<runtim
 }
 
 async fn start_chat(opts: &CommonOpts, resume: Option<String>) -> Result<i32> {
-    let mut rt = build_runtime(opts, resume.as_deref()).await?;
+    let mut rt = build_runtime(opts, resume.as_deref(), true).await?;
     let use_inline = opts.inline
         || std::env::var("AXIOM_TUI")
             .map(|v| v == "0")

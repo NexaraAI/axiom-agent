@@ -6,7 +6,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "2.0.2"
+version = "2.0.3"
 edition = "2021"
 license = "MIT"
 authors = ["Axiom Agent Contributors"]
@@ -20,7 +20,6 @@ crossterm = "0.29"
 dirs = "5.0"
 futures-util = "0.3"
 hex = "0.4"
-keyring = "3"
 ratatui = "0.30"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
