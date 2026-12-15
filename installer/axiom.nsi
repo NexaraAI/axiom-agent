@@ -9,12 +9,7 @@ Unicode True
 !endif
 
 !include "MUI2.nsh"
-!include "FileFunc.nsh"
-!include "StrFunc.nsh"
 !include "LogicLib.nsh"
-
-${StrFunc}
-!insertmacro UsingStrFunc StrStr
 
 Name "Axiom Agent"
 OutFile "Axiom-Setup-${VERSION}-x86_64.exe"
@@ -36,6 +31,81 @@ SetCompressor /SOLID lzma
 
 !insertmacro MUI_LANGUAGE "English"
 
+Function StrStr2
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  StrLen $R3 $R1
+  StrLen $R4 $R0
+  StrCpy $R5 0
+  StrStr2_loop:
+    StrCmp $R5 $R4 StrStr2_notfound
+    StrCpy $R2 $R0 $R3 $R5
+    StrCmp $R2 $R1 StrStr2_found
+    IntOp $R5 $R5 + 1
+    Goto StrStr2_loop
+  StrStr2_found:
+    StrCpy $R9 1
+    IntOp $R5 $R5 + $R3
+    StrCpy $R0 $R0 "" $R5
+    Goto StrStr2_done
+  StrStr2_notfound:
+    StrCpy $R9 0
+    StrCpy $R0 ""
+  StrStr2_done:
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+FunctionEnd
+
+Function RemoveFromPath
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  StrCpy $R5 $R1
+  StrCpy $R4 $R0
+  StrCpy $R1 ";$R5"
+  Call StrStr2
+  ${If} $R9 == 1
+    StrLen $R2 $R4
+    StrLen $R3 $R0
+    IntOp $R2 $R2 - $R3
+    StrLen $R3 $R1
+    IntOp $R2 $R2 - $R3
+    StrCpy $R3 $R4 $R2
+    StrCpy $R0 "$R3$R0"
+    Goto RemoveFromPath_done
+  ${EndIf}
+  StrCpy $R0 $R4
+  StrCpy $R1 "$R5;"
+  Call StrStr2
+  ${If} $R9 == 1
+    StrLen $R2 $R4
+    StrLen $R3 $R0
+    IntOp $R2 $R2 - $R3
+    StrLen $R3 $R1
+    IntOp $R2 $R2 - $R3
+    StrCpy $R3 $R4 $R2
+    StrCpy $R0 "$R3$R0"
+    Goto RemoveFromPath_done
+  ${EndIf}
+  ${If} $R4 == $R5
+    StrCpy $R0 ""
+  ${Else}
+    StrCpy $R0 $R4
+  ${EndIf}
+  RemoveFromPath_done:
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+FunctionEnd
+
 Section "Axiom Agent" SecMain
   SetOutPath "$INSTDIR"
 
@@ -53,8 +123,10 @@ Section "Axiom Agent" SecMain
   ${If} $1 == ""
     WriteRegExpandStr HKCU "Environment" "PATH" "$INSTDIR"
   ${Else}
-    ${StrStr} $2 $1 "$INSTDIR"
-    ${If} $2 == ""
+    StrCpy $R0 $1
+    StrCpy $R1 "$INSTDIR"
+    Call StrStr2
+    ${If} $R9 == 0
       WriteRegExpandStr HKCU "Environment" "PATH" "$1;$INSTDIR"
     ${EndIf}
   ${EndIf}
@@ -65,42 +137,6 @@ Section "Axiom Agent" SecMain
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
 SectionEnd
-
-Function RemoveFromPath
-  Push $R1
-  Push $R2
-  Push $R3
-  Push $R4
-  ${StrStr} $2 $R0 ";$R1"
-  ${If} $2 != ""
-    ${StrLen} $3 $R0
-    ${StrLen} $4 $2
-    IntOp $3 $3 - $4
-    StrLen $4 $R1
-    IntOp $3 $3 - $4
-    IntOp $3 $3 - 1
-    StrCpy $4 $R0 $3
-    StrCpy $R0 "$4$2"
-  ${Else}
-    ${StrStr} $2 $R0 "$R1;"
-    ${If} $2 != ""
-      ${StrLen} $3 $R0
-      ${StrLen} $4 $2
-      IntOp $3 $3 - $4
-      StrLen $4 $R1
-      IntOp $3 $3 - $4
-      IntOp $3 $3 - 1
-      StrCpy $4 $R0 $3
-      StrCpy $R0 "$4$2"
-    ${ElseIf} $R0 == $R1
-      StrCpy $R0 ""
-    ${EndIf}
-  ${EndIf}
-  Pop $R4
-  Pop $R3
-  Pop $R2
-  Pop $R1
-FunctionEnd
 
 Section "Uninstall"
   Delete "$DESKTOP\Axiom Agent.lnk"
