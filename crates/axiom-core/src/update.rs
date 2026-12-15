@@ -88,12 +88,26 @@ pub fn valid_payload_name(url: &str, file_name: &str) -> bool {
             .rsplit('/')
             .next()
             .unwrap_or(candidate);
-        base == expected_binary_name()
-            || base == "axiom-update.exe"
-            || base.ends_with(".tar.gz")
-            || base.ends_with(".zip")
+        base == expected_binary_name() || base == "axiom-update.exe"
     };
     good(file_name) || good(url)
+}
+
+pub fn is_archive_payload(url: &str, file_name: &str) -> bool {
+    let check = |candidate: &str| {
+        let base = candidate
+            .split('?')
+            .next()
+            .unwrap_or(candidate)
+            .rsplit('/')
+            .next()
+            .unwrap_or(candidate);
+        base.ends_with(".tar.gz")
+            || base.ends_with(".zip")
+            || base.ends_with(".dmg")
+            || base.contains("-Setup-")
+    };
+    check(file_name) || check(url)
 }
 
 pub fn parse_sums(sums: &str, asset: &str) -> Option<String> {
@@ -215,6 +229,16 @@ pub async fn download_and_install(info: &UpdateInfo) -> Result<String> {
     }
     if !info.download_url.starts_with("https://") {
         anyhow::bail!("download URL must use HTTPS");
+    }
+    if is_archive_payload(&info.download_url, &info.file_name) {
+        anyhow::bail!(
+            "this update payload ({}) is an installer archive, not a raw binary; install it manually from the release page instead of auto-updating",
+            if info.file_name.is_empty() {
+                info.download_url.as_str()
+            } else {
+                info.file_name.as_str()
+            }
+        );
     }
     if !valid_payload_name(&info.download_url, &info.file_name) {
         anyhow::bail!(
@@ -448,6 +472,23 @@ mod tests {
         ));
         assert!(!valid_payload_name("https://example.com/evil.exe", ""));
         assert!(!valid_payload_name("", "random.zip.exe"));
+        assert!(!valid_payload_name(
+            "https://example.com/axiom-linux-x86_64.tar.gz",
+            ""
+        ));
+        assert!(!valid_payload_name(
+            "https://example.com/Axiom-Setup-2.0.0-x86_64.exe",
+            ""
+        ));
+        assert!(is_archive_payload(
+            "https://example.com/axiom-linux-x86_64.tar.gz",
+            ""
+        ));
+        assert!(is_archive_payload("", "Axiom-Setup-2.0.0-x86_64.exe"));
+        assert!(!is_archive_payload(
+            "https://example.com/axiom-update.exe",
+            ""
+        ));
     }
 
     #[test]
