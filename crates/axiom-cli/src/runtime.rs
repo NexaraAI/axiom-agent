@@ -122,6 +122,34 @@ impl ChatRuntime {
         Ok(())
     }
 
+    pub fn refresh_provider_key(&mut self) -> Result<()> {
+        let profile = self.profile().context("active provider profile missing")?;
+        self.rebuild_provider(&profile)
+    }
+
+    pub fn provider_needs_key(&self, provider_id: &str) -> bool {
+        match self.cfg.providers.get(provider_id) {
+            Some(profile) => {
+                axiom_core::creds::key_required(profile)
+                    && axiom_core::creds::resolve_key(provider_id, profile).is_none()
+            }
+            None => false,
+        }
+    }
+
+    pub fn add_provider_from_preset(&mut self, preset_id: &str) -> Result<()> {
+        let preset = axiom_core::config::presets()
+            .into_iter()
+            .find(|p| p.id == preset_id)
+            .with_context(|| format!("unknown provider preset {}", preset_id))?;
+        if !self.cfg.providers.contains_key(preset_id) {
+            let profile = axiom_core::config::profile_from_preset(&preset);
+            self.cfg.providers.insert(preset_id.to_string(), profile);
+            save_config(&self.cfg)?;
+        }
+        Ok(())
+    }
+
     fn rebuild_provider(&mut self, profile: &ProviderProfile) -> Result<()> {
         let key = resolve_key(&self.provider_id, profile);
         self.provider = create_provider(&self.provider_id, profile, key)?;

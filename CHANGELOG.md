@@ -2,7 +2,7 @@
 
 ## 2.0.2
 
-Hotfix. Missing API keys now fail fast with actionable guidance (which env var to set, or `axiom auth login <provider>`) instead of a raw provider 401, and provider 401/403 responses append a key hint. Web fetching follows up to five validated HTTPS redirects, rejects blocked redirect targets, streams with a 1 MB cap, and converts pages to readable text with titles, headings, lists, links, and code blocks. File reads now lead with the path, total line count, and shown range so large files are navigable by offset and limit.
+Hotfix. Missing API keys now fail fast with actionable guidance (which env var to set, or `axiom auth login <provider>`) instead of a raw provider 401, and provider 401/403 responses append a key hint. Web fetching follows up to five validated HTTPS redirects, rejects blocked redirect targets, streams with a 1 MB cap, and converts pages to readable text with titles, headings, lists, links, and code blocks. File reads now lead with the path, total line count, and shown range so large files are navigable by offset and limit. The TUI can now manage providers without leaving the session: selecting a provider without a key opens a masked key entry that stores the key in the OS keychain and switches, `/key` sets a key for any provider, and Add provider (command palette or `/provider add`) configures a preset and walks through key setup.
 
 ## 2.0.1
 

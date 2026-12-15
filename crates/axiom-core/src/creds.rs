@@ -127,6 +127,31 @@ mod tests {
     }
 
     #[test]
+    fn key_required_matrix() {
+        let by_id = |id: &str| {
+            let p = presets().into_iter().find(|x| x.id == id).unwrap();
+            crate::config::profile_from_preset(&p)
+        };
+        assert!(!key_required(&by_id("mock")));
+        assert!(!key_required(&by_id("ollama")));
+        assert!(!key_required(&by_id("lmstudio")));
+        assert!(key_required(&by_id("anthropic")));
+        assert!(key_required(&by_id("gemini")));
+        assert!(key_required(&by_id("nvidia")));
+        assert!(key_required(&by_id("openrouter")));
+    }
+
+    #[test]
+    fn ensure_key_names_env_and_login() {
+        let p = presets().into_iter().find(|x| x.id == "nvidia").unwrap();
+        let profile = crate::config::profile_from_preset(&p);
+        let err = ensure_key("nvidia", &profile, &None).unwrap_err();
+        let msg = format!("{:#}", err);
+        assert!(msg.contains("NVIDIA_API_KEY"), "{}", msg);
+        assert!(msg.contains("axiom auth login nvidia"), "{}", msg);
+    }
+
+    #[test]
     fn env_key_wins() {
         let p = presets().into_iter().find(|x| x.id == "openai").unwrap();
         let profile = crate::config::profile_from_preset(&p);

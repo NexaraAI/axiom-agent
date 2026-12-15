@@ -10,6 +10,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("model", "show or switch model (bare opens picker)"),
     ("models", "browse available models"),
     ("provider", "list providers or /provider use <id>"),
+    ("key", "set API key for a provider (keychain)"),
     ("plan", "switch to plan mode (read-only)"),
     ("build", "switch to build mode"),
     ("new", "start a fresh session"),
@@ -156,6 +157,9 @@ pub async fn handle_slash(
             runtime.set_model(target)?;
             Ok(SlashResult::Message(format!("model set to {}", target)))
         }
+        "key" => Ok(SlashResult::Message(
+            "use /key in the TUI, or run: axiom auth login <provider>".into(),
+        )),
         "provider" | "providers" => {
             let rest = args.strip_prefix("use ").map(|s| s.trim().to_string()).unwrap_or_default();
             if !rest.is_empty() {

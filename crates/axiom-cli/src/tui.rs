@@ -106,6 +106,64 @@ enum Modal {
         selected: usize,
         query: String,
     },
+    ApiKey {
+        provider: String,
+        env_name: String,
+        buffer: String,
+        switch_after: bool,
+    },
+    AddProvider {
+        list: Vec<PresetChoice>,
+        selected: usize,
+        query: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PresetChoice {
+    pub id: String,
+    pub label: String,
+    pub model: String,
+    pub needs_key: bool,
+    pub configured: bool,
+    pub has_key: bool,
+}
+
+fn preset_choices(cfg: &axiom_core::config::Config) -> Vec<PresetChoice> {
+    axiom_core::config::presets()
+        .iter()
+        .map(|p| {
+            let configured = cfg.providers.contains_key(p.id);
+            let has_key = match cfg.providers.get(p.id) {
+                Some(profile) => {
+                    !axiom_core::creds::key_required(profile)
+                        || axiom_core::creds::resolve_key(p.id, profile).is_some()
+                }
+                None => false,
+            };
+            PresetChoice {
+                id: p.id.to_string(),
+                label: p.label.to_string(),
+                model: p.default_model.to_string(),
+                needs_key: p.needs_key,
+                configured,
+                has_key,
+            }
+        })
+        .collect()
+}
+
+fn filtered_presets(list: &[PresetChoice], query: &str) -> Vec<PresetChoice> {
+    let q = query.to_ascii_lowercase();
+    list.iter()
+        .filter(|p| {
+            q.is_empty()
+                || p.id.to_ascii_lowercase().contains(&q)
+                || p.label.to_ascii_lowercase().contains(&q)
+                || p.model.to_ascii_lowercase().contains(&q)
+        })
+        .cloned()
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -145,6 +203,16 @@ const PALETTE_ACTIONS: &[(&str, &str, &str)] = &[
         "provider",
         "Switch provider…",
         "pick from configured providers",
+    ),
+    (
+        "add_provider",
+        "Add provider…",
+        "configure a preset provider",
+    ),
+    (
+        "key",
+        "Set API key…",
+        "store a provider key in the keychain",
     ),
     ("model", "Switch model…", "pick from the provider catalog"),
     (
@@ -355,7 +423,16 @@ impl App {
                             .await;
                     }
                     Event::Paste(text) => {
-                        if self.modal.is_none() {
+                        let mut handled = false;
+                        if let Some(Modal::ApiKey { buffer, .. }) = &mut self.modal {
+                            for c in text.chars() {
+                                if !c.is_whitespace() {
+                                    buffer.push(c);
+                                }
+                            }
+                            handled = true;
+                        }
+                        if !handled && self.modal.is_none() {
                             self.insert_text(&text.replace('\r', ""));
                         }
                     }
@@ -986,6 +1063,131 @@ impl App {
                 }
                 return;
             }
+            Some(Modal::ApiKey {
+                provider,
+                buffer,
+                switch_after,
+                ..
+            }) => {
+                match code {
+                    KeyCode::Esc => {
+                        self.modal = None;
+                    }
+                    KeyCode::Enter => {
+                        let provider_id = provider.clone();
+                        let secret = buffer.trim().to_string();
+                        let do_switch = *switch_after;
+                        if secret.is_empty() {
+                        } else if axiom_core::creds::store_key(&provider_id, &secret) {
+                            self.modal = None;
+                            self.entries.push(Entry::Notice(format!(
+                                "API key saved to keychain for {}",
+                                provider_id
+                            )));
+                            self.push_toast(format!("key saved · {}", provider_id));
+                            if do_switch {
+                                self.switch_and_notice(&provider_id);
+                            } else if self
+                                .runtime
+                                .as_ref()
+                                .map(|rt| rt.provider_id == provider_id)
+                                .unwrap_or(false)
+                            {
+                                if let Some(rt) = &mut self.runtime {
+                                    let _ = rt.refresh_provider_key();
+                                }
+                            }
+                        } else {
+                            self.modal = None;
+                            self.entries.push(Entry::Notice(
+                                "keychain unavailable on this system — set the env var instead (see axiom auth status)"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        buffer.pop();
+                    }
+                    KeyCode::Char(c) if !c.is_control() => {
+                        buffer.push(c);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            Some(Modal::AddProvider {
+                list,
+                selected,
+                query,
+            }) => {
+                match code {
+                    KeyCode::Esc => {
+                        self.modal = None;
+                    }
+                    KeyCode::Down => {
+                        let filtered = filtered_presets(list, query);
+                        *selected = nav_down(*selected, filtered.len());
+                    }
+                    KeyCode::Up => {
+                        let filtered = filtered_presets(list, query);
+                        *selected = nav_up(*selected, filtered.len());
+                    }
+                    KeyCode::PageDown => {
+                        let filtered = filtered_presets(list, query);
+                        if !filtered.is_empty() {
+                            *selected = (*selected + 10).min(filtered.len() - 1);
+                        }
+                    }
+                    KeyCode::PageUp => {
+                        *selected = selected.saturating_sub(10);
+                    }
+                    KeyCode::Backspace => {
+                        query.pop();
+                        *selected = 0;
+                    }
+                    KeyCode::Enter => {
+                        let filtered = filtered_presets(list, query);
+                        if let Some(choice) = filtered.get(*selected).cloned() {
+                            let id = choice.id.clone();
+                            match self
+                                .runtime
+                                .as_mut()
+                                .map(|rt| rt.add_provider_from_preset(&id))
+                            {
+                                Some(Ok(())) => {
+                                    let needs_key = self
+                                        .runtime
+                                        .as_ref()
+                                        .map(|rt| rt.provider_needs_key(&id))
+                                        .unwrap_or(false);
+                                    if needs_key {
+                                        self.open_key_modal(&id, true);
+                                    } else {
+                                        self.modal = None;
+                                        self.switch_and_notice(&id);
+                                    }
+                                }
+                                Some(Err(e)) => {
+                                    self.modal = None;
+                                    self.entries
+                                        .push(Entry::Notice(format!("add provider failed: {}", e)));
+                                }
+                                None => {
+                                    self.modal = None;
+                                }
+                            }
+                        } else {
+                            self.modal = None;
+                        }
+                    }
+                    KeyCode::Char(c) => {
+                        query.push(c);
+                        *selected = 0;
+                    }
+                    _ => {}
+                }
+                return;
+            }
             Some(Modal::Providers {
                 list,
                 selected,
@@ -1019,29 +1221,20 @@ impl App {
                     KeyCode::Enter => {
                         let filtered = filtered_providers(list, query);
                         if let Some(choice) = filtered.get(*selected).cloned() {
-                            let id = choice.id.clone();
-                            match self
+                            let needs_key = self
                                 .runtime
-                                .as_mut()
-                                .map(|rt| rt.switch_provider(&id, None))
-                            {
-                                Some(Ok(())) => {
-                                    self.push_toast(format!("provider: {}", id));
-                                    self.entries.push(Entry::Notice(format!(
-                                        "provider set to {} (model {})",
-                                        id, choice.model
-                                    )));
-                                }
-                                Some(Err(e)) => {
-                                    self.entries.push(Entry::Notice(format!(
-                                        "provider switch failed: {}",
-                                        e
-                                    )));
-                                }
-                                None => {}
+                                .as_ref()
+                                .map(|rt| rt.provider_needs_key(&choice.id))
+                                .unwrap_or(false);
+                            if needs_key {
+                                self.open_key_modal(&choice.id.clone(), true);
+                            } else {
+                                self.modal = None;
+                                self.switch_and_notice(&choice.id.clone());
                             }
+                        } else {
+                            self.modal = None;
                         }
-                        self.modal = None;
                     }
                     KeyCode::Char(c) => {
                         query.push(c);
@@ -1102,8 +1295,83 @@ impl App {
         });
     }
 
+    fn open_key_modal(&mut self, provider_id: &str, switch_after: bool) {
+        let Some(rt) = &self.runtime else {
+            return;
+        };
+        let Some(profile) = rt.cfg.providers.get(provider_id) else {
+            self.entries.push(Entry::Notice(format!(
+                "unknown provider {} — see /provider",
+                provider_id
+            )));
+            return;
+        };
+        let env_name = profile.api_key_env.clone().unwrap_or_else(|| {
+            format!(
+                "AXIOM_{}_API_KEY",
+                provider_id.to_ascii_uppercase().replace('-', "_")
+            )
+        });
+        self.modal = Some(Modal::ApiKey {
+            provider: provider_id.to_string(),
+            env_name,
+            buffer: String::new(),
+            switch_after,
+        });
+    }
+
+    fn open_add_provider_modal(&mut self, initial_query: &str) {
+        let Some(rt) = &self.runtime else {
+            return;
+        };
+        let list = preset_choices(&rt.cfg);
+        let filtered = filtered_presets(&list, initial_query);
+        let selected = filtered
+            .iter()
+            .position(|c| c.id == rt.cfg.active_provider)
+            .unwrap_or(0);
+        self.modal = Some(Modal::AddProvider {
+            list,
+            selected,
+            query: initial_query.to_string(),
+        });
+    }
+
+    fn switch_and_notice(&mut self, id: &str) {
+        match self.runtime.as_mut().map(|rt| rt.switch_provider(id, None)) {
+            Some(Ok(())) => {
+                let model = self
+                    .runtime
+                    .as_ref()
+                    .map(|rt| rt.model())
+                    .unwrap_or_default();
+                self.push_toast(format!("provider: {}", id));
+                self.entries.push(Entry::Notice(format!(
+                    "provider set to {} (model {})",
+                    id, model
+                )));
+            }
+            Some(Err(e)) => {
+                self.entries
+                    .push(Entry::Notice(format!("provider switch failed: {}", e)));
+            }
+            None => {}
+        }
+    }
+
     fn run_palette_action(&mut self, id: &str) {
         match id {
+            "key" => {
+                let target = self
+                    .runtime
+                    .as_ref()
+                    .map(|rt| rt.provider_id.clone())
+                    .unwrap_or_default();
+                if !target.is_empty() {
+                    self.open_key_modal(&target, false);
+                }
+            }
+            "add_provider" => self.open_add_provider_modal(""),
             "provider" => self.open_providers_modal(),
             "model" => {
                 if let Some(tx) = self.ui_tx.clone() {
@@ -1318,6 +1586,34 @@ impl App {
         if let Some((cmd, args)) = parse_slash(&text) {
             if cmd == "help" {
                 self.modal = Some(Modal::Help { scroll: 0 });
+                return;
+            }
+            if cmd == "key" {
+                let target = args
+                    .split_whitespace()
+                    .next()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| {
+                        self.runtime
+                            .as_ref()
+                            .map(|rt| rt.provider_id.clone())
+                            .unwrap_or_default()
+                    });
+                if target.is_empty() {
+                    self.entries
+                        .push(Entry::Notice("no active provider — /provider first".into()));
+                } else {
+                    self.open_key_modal(&target, false);
+                }
+                return;
+            }
+            if (cmd == "provider" || cmd == "providers") && args.trim() == "add" {
+                self.open_add_provider_modal("");
+                return;
+            }
+            if (cmd == "provider" || cmd == "providers") && args.trim().starts_with("add ") {
+                let initial = args.trim()[4..].trim().to_string();
+                self.open_add_provider_modal(&initial);
                 return;
             }
             if (cmd == "provider" || cmd == "providers") && args.is_empty() {
@@ -2449,6 +2745,92 @@ impl App {
                 )));
                 ((" Providers ").to_string(), lines)
             }
+            Modal::ApiKey {
+                provider,
+                env_name,
+                buffer,
+                ..
+            } => {
+                let dots = "•".repeat(buffer.chars().count().min(48));
+                let key_line = if buffer.is_empty() {
+                    Line::from(vec![
+                        Span::styled(" key: ", theme.dim()),
+                        Span::styled("paste or type the API key…", theme.dim()),
+                    ])
+                } else {
+                    Line::from(vec![
+                        Span::styled(" key: ", theme.dim()),
+                        Span::styled(dots, theme.fg(theme.text)),
+                    ])
+                };
+                let lines = vec![
+                    Line::from(vec![
+                        Span::styled(" provider: ", theme.dim()),
+                        Span::styled(provider.clone(), theme.bold(theme.accent2)),
+                    ]),
+                    Line::raw(""),
+                    key_line,
+                    Line::raw(""),
+                    Line::from(Span::styled(
+                        " Stored only in your OS keychain. Never written to config or logs.",
+                        theme.dim(),
+                    )),
+                    Line::from(Span::styled(
+                        format!(" Env var alternative: ${}", env_name),
+                        theme.dim(),
+                    )),
+                    Line::raw(""),
+                    Line::from(Span::styled(" Enter save · Esc cancel ", theme.dim())),
+                ];
+                ((format!(" API key · {} ", provider)), lines)
+            }
+            Modal::AddProvider {
+                list,
+                selected,
+                query,
+            } => {
+                let filtered = filtered_presets(list, query);
+                let mut lines = vec![Line::from(vec![
+                    Span::styled(" presets: ", theme.dim()),
+                    Span::styled(format!("filter: {}", query), theme.dim()),
+                ])];
+                lines.push(Line::raw(""));
+                let start = window_start(*selected, filtered.len(), 12);
+                for (i, choice) in filtered.iter().enumerate().skip(start).take(12) {
+                    let style = if i == *selected {
+                        Style::default()
+                            .fg(theme.bg)
+                            .bg(theme.accent)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        theme.fg(theme.text)
+                    };
+                    let marker = if i == *selected { "❯" } else { " " };
+                    let badge = if choice.configured {
+                        " [added]"
+                    } else if choice.needs_key && !choice.has_key {
+                        " [needs key]"
+                    } else {
+                        ""
+                    };
+                    lines.push(Line::from(Span::styled(
+                        format!(
+                            " {} {:<14} {:<26} {}{} ",
+                            marker, choice.id, choice.label, choice.model, badge
+                        ),
+                        style,
+                    )));
+                }
+                if filtered.is_empty() {
+                    lines.push(Line::from(Span::styled("  no presets match", theme.dim())));
+                }
+                lines.push(Line::raw(""));
+                lines.push(Line::from(Span::styled(
+                    " ↑↓ navigate · PgUp/PgDn jump · type to filter · Enter add and switch · Esc close ",
+                    theme.dim(),
+                )));
+                ((" Add provider ").to_string(), lines)
+            }
         };
         let scroll = match modal {
             Modal::Approval { scroll, .. }
@@ -2457,7 +2839,9 @@ impl App {
             Modal::Models { .. }
             | Modal::Palette { .. }
             | Modal::Themes { .. }
-            | Modal::Providers { .. } => 0,
+            | Modal::Providers { .. }
+            | Modal::ApiKey { .. }
+            | Modal::AddProvider { .. } => 0,
         };
         let w = (area.width as u32 * 72 / 100) as u16;
         let max_h = (area.height as u32 * 72 / 100) as u16;

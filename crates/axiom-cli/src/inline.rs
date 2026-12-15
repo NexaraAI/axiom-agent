@@ -84,6 +84,41 @@ pub async fn run_inline(runtime: &mut ChatRuntime, auto_approve: bool) -> Result
             continue;
         }
         if let Some((cmd, args)) = parse_slash(&trimmed) {
+            if cmd == "key" {
+                let target = args
+                    .split_whitespace()
+                    .next()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| runtime.provider_id.clone());
+                if !runtime.cfg.providers.contains_key(&target) {
+                    eprintln!("unknown provider {} — see: axiom provider list", target);
+                    continue;
+                }
+                let prompt_target = target.clone();
+                let entered = tokio::task::spawn_blocking(move || {
+                    rpassword::prompt_password(format!(
+                        "API key for {} (hidden, Enter cancels): ",
+                        prompt_target
+                    ))
+                })
+                .await;
+                match entered {
+                    Ok(Ok(secret)) if !secret.trim().is_empty() => {
+                        if axiom_core::creds::store_key(&target, secret.trim()) {
+                            println!("API key saved to keychain for {}", target);
+                            if runtime.provider_id == target {
+                                let _ = runtime.refresh_provider_key();
+                            }
+                        } else {
+                            eprintln!(
+                                "keychain unavailable — set the provider env var instead (see: axiom auth status)"
+                            );
+                        }
+                    }
+                    _ => eprintln!("cancelled — no key stored"),
+                }
+                continue;
+            }
             match handle_slash(runtime, &cmd, &args, &crate::themes::theme_names()).await {
                 Ok(SlashResult::Exit) => break,
                 Ok(SlashResult::Clear) => {
