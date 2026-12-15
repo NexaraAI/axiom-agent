@@ -31,7 +31,8 @@ SetCompressor /SOLID lzma
 
 !insertmacro MUI_LANGUAGE "English"
 
-Function StrStr2
+!macro StrImpl FUNCNAME LPREFIX
+Function ${FUNCNAME}
   Push $R1
   Push $R2
   Push $R3
@@ -40,27 +41,31 @@ Function StrStr2
   StrLen $R3 $R1
   StrLen $R4 $R0
   StrCpy $R5 0
-  StrStr2_loop:
-    StrCmp $R5 $R4 StrStr2_notfound
+  ${LPREFIX}loop:
+    StrCmp $R5 $R4 ${LPREFIX}notfound
     StrCpy $R2 $R0 $R3 $R5
-    StrCmp $R2 $R1 StrStr2_found
+    StrCmp $R2 $R1 ${LPREFIX}found
     IntOp $R5 $R5 + 1
-    Goto StrStr2_loop
-  StrStr2_found:
+    Goto ${LPREFIX}loop
+  ${LPREFIX}found:
     StrCpy $R9 1
     IntOp $R5 $R5 + $R3
     StrCpy $R0 $R0 "" $R5
-    Goto StrStr2_done
-  StrStr2_notfound:
+    Goto ${LPREFIX}done
+  ${LPREFIX}notfound:
     StrCpy $R9 0
     StrCpy $R0 ""
-  StrStr2_done:
+  ${LPREFIX}done:
   Pop $R5
   Pop $R4
   Pop $R3
   Pop $R2
   Pop $R1
 FunctionEnd
+!macroend
+
+!insertmacro StrImpl StrStr2 ss2_
+!insertmacro StrImpl un.StrStr2 uss2_
 
 Function un.RemoveFromPath
   Push $R2
@@ -70,7 +75,7 @@ Function un.RemoveFromPath
   StrCpy $R5 $R1
   StrCpy $R4 $R0
   StrCpy $R1 ";$R5"
-  Call StrStr2
+  Call un.StrStr2
   ${If} $R9 == 1
     StrLen $R2 $R4
     StrLen $R3 $R0
@@ -83,7 +88,7 @@ Function un.RemoveFromPath
   ${EndIf}
   StrCpy $R0 $R4
   StrCpy $R1 "$R5;"
-  Call StrStr2
+  Call un.StrStr2
   ${If} $R9 == 1
     StrLen $R2 $R4
     StrLen $R3 $R0
