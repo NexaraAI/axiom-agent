@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/banner.png" alt="Axiom — terminal coding agent" width="100%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/NexaraAI/axiom-agent/main/assets/banner.png" alt="Axiom — terminal coding agent" width="100%"></p>
 
 # Axiom Agent
 
@@ -6,13 +6,13 @@ Axiom is a terminal coding agent written in Rust. It streams model responses, re
 
 ## Screenshots
 
-<p align="center"><img src="assets/screenshots/01-home.png" alt="Axiom home screen" width="92%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/NexaraAI/axiom-agent/main/assets/screenshots/01-home.png" alt="Axiom home screen" width="92%"></p>
 
-<p align="center"><img src="assets/screenshots/02-conversation.png" alt="Axiom conversation with tool calls" width="92%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/NexaraAI/axiom-agent/main/assets/screenshots/02-conversation.png" alt="Axiom conversation with tool calls" width="92%"></p>
 
-<p align="center"><img src="assets/screenshots/03-approval.png" alt="Axiom approval prompt with diff" width="92%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/NexaraAI/axiom-agent/main/assets/screenshots/03-approval.png" alt="Axiom approval prompt with diff" width="92%"></p>
 
-<p align="center"><img src="assets/screenshots/04-palette.png" alt="Axiom command palette" width="92%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/NexaraAI/axiom-agent/main/assets/screenshots/04-palette.png" alt="Axiom command palette" width="92%"></p>
 
 ## Install
 
