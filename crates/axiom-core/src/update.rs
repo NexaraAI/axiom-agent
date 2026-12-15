@@ -155,7 +155,7 @@ pub fn parse_update_payload(v: &Value, current: &str) -> UpdateInfo {
             s
         }
     };
-    let mut url = pick(&["download_url", "url", "browser_download_url"]);
+    let mut url = pick(&["direct_url", "download_url", "url", "browser_download_url"]);
     let file_name = pick(&["file_name", "filename"]);
     if url.is_empty() && !file_name.is_empty() {
         url = demonz_download_url();
@@ -402,6 +402,30 @@ mod tests {
         assert_eq!(info.file_name, "axiom-update.exe");
         assert!(!info.download_url.is_empty());
         assert!(info.download_url.contains("/projects/download/axiom-agent"));
+    }
+
+    #[test]
+    fn demonz_live_payload_shape() {
+        let v = serde_json::json!({
+            "latest_version": "2.0.0",
+            "has_update": true,
+            "download": {
+                "url": "https://demonz.org/api/projects/download/axiom-agent?platform=windows&arch=x64",
+                "direct_url": "https://github.com/NexaraAI/axiom-agent/releases/download/v2.0.0/axiom-update.exe",
+                "file_name": "axiom-update.exe",
+                "file_size": null,
+                "checksum": null,
+                "sha256": null,
+                "hash_algorithm": null
+            }
+        });
+        let info = parse_update_payload(&v, "1.0.29");
+        assert!(info.update_available);
+        assert_eq!(
+            info.download_url,
+            "https://github.com/NexaraAI/axiom-agent/releases/download/v2.0.0/axiom-update.exe"
+        );
+        assert!(valid_payload_name(&info.download_url, &info.file_name));
     }
 
     #[test]
