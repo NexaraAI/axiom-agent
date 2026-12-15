@@ -13,6 +13,9 @@ Unicode True
 !include "StrFunc.nsh"
 !include "LogicLib.nsh"
 
+${StrFunc}
+!insertmacro UsingStrFunc StrStr
+
 Name "Axiom Agent"
 OutFile "Axiom-Setup-${VERSION}-x86_64.exe"
 InstallDir "$LOCALAPPDATA\Programs\Axiom"
