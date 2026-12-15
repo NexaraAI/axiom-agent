@@ -154,7 +154,7 @@ fn sessions_doctor_and_config_roundtrip() {
     let (ok, stdout, _) = fx.run(&["doctor", "--json"]);
     assert!(ok);
     let v: serde_json::Value = serde_json::from_str(&stdout).expect("doctor json parses");
-    assert_eq!(v["version"], "2.0.0");
+    assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
     assert!(v["checks"].as_array().is_some());
 
     let (ok, stdout, _) = fx.run(&["config", "set", "ui.theme", "ash"]);

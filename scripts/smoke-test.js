@@ -73,7 +73,8 @@ check("sessions list + doctor", () => {
   const sessions = run(bin, ["sessions", "list"], env);
   assert(sessions.includes("session-"), `expected sessions, got: ${sessions}`);
   const doctor = JSON.parse(run(bin, ["doctor", "--json"], env));
-  assert(doctor.version === "2.0.0", `unexpected doctor: ${JSON.stringify(doctor)}`);
+  const expectedVersion = require("../package.json").version;
+  assert(doctor.version === expectedVersion, `unexpected doctor: ${JSON.stringify(doctor)}`);
 });
 
 console.log("smoke test passed");

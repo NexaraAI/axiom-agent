@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.1
+
+Hotfix. Fixes a crash in the TUI when pressing Backspace at the end of the prompt (the backspace handler deleted the character at the cursor instead of before it, and panicked at end of input). Delete at the end of input is now a safe no-op as well, covered by unit tests including multibyte characters.
+
+Bare `/provider` in chat now opens a keyboard picker for configured providers, matching the model and theme pickers. List navigation in the model picker, command palette, theme picker, provider picker, and completion popup now wraps around at both ends, keeps a full window of items on screen while scrolling, supports PgUp/PgDn jumps, and clamps modal scroll positions so repeated scrolling can never run past the content.
+
 ## 2.0.0
 
 Complete rewrite. Axiom 2.0 is a new two-crate codebase (`axiom-core` + `axiom-cli`) built from scratch.

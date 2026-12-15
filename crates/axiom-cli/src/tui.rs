@@ -101,9 +101,51 @@ enum Modal {
     Themes {
         selected: usize,
     },
+    Providers {
+        list: Vec<ProviderChoice>,
+        selected: usize,
+        query: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProviderChoice {
+    pub id: String,
+    pub model: String,
+    pub kind_label: String,
+    pub active: bool,
+}
+
+fn provider_choices(cfg: &axiom_core::config::Config) -> Vec<ProviderChoice> {
+    cfg.providers
+        .iter()
+        .map(|(id, profile)| ProviderChoice {
+            id: id.clone(),
+            model: profile.model.clone(),
+            kind_label: profile.kind.label().to_string(),
+            active: *id == cfg.active_provider,
+        })
+        .collect()
+}
+
+fn filtered_providers(list: &[ProviderChoice], query: &str) -> Vec<ProviderChoice> {
+    let q = query.to_ascii_lowercase();
+    list.iter()
+        .filter(|p| {
+            q.is_empty()
+                || p.id.to_ascii_lowercase().contains(&q)
+                || p.model.to_ascii_lowercase().contains(&q)
+        })
+        .cloned()
+        .collect()
 }
 
 const PALETTE_ACTIONS: &[(&str, &str, &str)] = &[
+    (
+        "provider",
+        "Switch provider…",
+        "pick from configured providers",
+    ),
     ("model", "Switch model…", "pick from the provider catalog"),
     (
         "theme",
@@ -668,17 +710,12 @@ impl App {
                 self.submit(ui_tx, auto_approve).await;
             }
             KeyCode::Backspace => {
-                if self.cursor > 0 {
-                    let byte_idx = char_to_byte(&self.input, self.cursor);
-                    self.input.remove(byte_idx);
-                    self.cursor -= 1;
+                if delete_before_cursor(&mut self.input, &mut self.cursor) {
                     self.refresh_completion();
                 }
             }
             KeyCode::Delete => {
-                if self.cursor < self.input.chars().count() {
-                    let byte_idx = char_to_byte(&self.input, self.cursor);
-                    self.input.remove(byte_idx);
+                if delete_at_cursor(&mut self.input, &mut self.cursor) {
                     self.refresh_completion();
                 }
             }
@@ -714,9 +751,7 @@ impl App {
             }
             KeyCode::Up => {
                 if let Some(c) = &mut self.completion {
-                    if c.selected > 0 {
-                        c.selected -= 1;
-                    }
+                    c.selected = nav_up(c.selected, c.items.len());
                 } else if self.history_idx > 0 {
                     self.history_idx -= 1;
                     if let Some(h) = self.history.get(self.history_idx).cloned() {
@@ -727,9 +762,7 @@ impl App {
             }
             KeyCode::Down => {
                 if let Some(c) = &mut self.completion {
-                    if c.selected + 1 < c.items.len() {
-                        c.selected += 1;
-                    }
+                    c.selected = nav_down(c.selected, c.items.len());
                 } else if self.history_idx + 1 < self.history.len() {
                     self.history_idx += 1;
                     if let Some(h) = self.history.get(self.history_idx).cloned() {
@@ -844,12 +877,20 @@ impl App {
                     }
                     KeyCode::Down => {
                         let filtered = filtered_models(list, query);
-                        if !filtered.is_empty() {
-                            *selected = (*selected + 1).min(filtered.len() - 1);
-                        }
+                        *selected = nav_down(*selected, filtered.len());
                     }
                     KeyCode::Up => {
-                        *selected = selected.saturating_sub(1);
+                        let filtered = filtered_models(list, query);
+                        *selected = nav_up(*selected, filtered.len());
+                    }
+                    KeyCode::PageDown => {
+                        let filtered = filtered_models(list, query);
+                        if !filtered.is_empty() {
+                            *selected = (*selected + 10).min(filtered.len() - 1);
+                        }
+                    }
+                    KeyCode::PageUp => {
+                        *selected = selected.saturating_sub(10);
                     }
                     KeyCode::Backspace => {
                         query.pop();
@@ -888,12 +929,18 @@ impl App {
                         self.modal = None;
                     }
                     KeyCode::Down => {
-                        if !filtered.is_empty() {
-                            *selected = (*selected + 1).min(filtered.len() - 1);
-                        }
+                        *selected = nav_down(*selected, filtered.len());
                     }
                     KeyCode::Up => {
-                        *selected = selected.saturating_sub(1);
+                        *selected = nav_up(*selected, filtered.len());
+                    }
+                    KeyCode::PageDown => {
+                        if !filtered.is_empty() {
+                            *selected = (*selected + 10).min(filtered.len() - 1);
+                        }
+                    }
+                    KeyCode::PageUp => {
+                        *selected = selected.saturating_sub(10);
                     }
                     KeyCode::Backspace => {
                         query.pop();
@@ -920,10 +967,10 @@ impl App {
                         self.modal = None;
                     }
                     KeyCode::Down => {
-                        *selected = (*selected + 1).min(names.len() - 1);
+                        *selected = nav_down(*selected, names.len());
                     }
                     KeyCode::Up => {
-                        *selected = selected.saturating_sub(1);
+                        *selected = nav_up(*selected, names.len());
                     }
                     KeyCode::Enter => {
                         let name = names[*selected].to_string();
@@ -934,6 +981,71 @@ impl App {
                         self.theme = Theme::get(&name);
                         self.push_toast(format!("theme: {}", name));
                         self.modal = None;
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            Some(Modal::Providers {
+                list,
+                selected,
+                query,
+            }) => {
+                match code {
+                    KeyCode::Esc => {
+                        self.modal = None;
+                    }
+                    KeyCode::Down => {
+                        let filtered = filtered_providers(list, query);
+                        *selected = nav_down(*selected, filtered.len());
+                    }
+                    KeyCode::Up => {
+                        let filtered = filtered_providers(list, query);
+                        *selected = nav_up(*selected, filtered.len());
+                    }
+                    KeyCode::PageDown => {
+                        let filtered = filtered_providers(list, query);
+                        if !filtered.is_empty() {
+                            *selected = (*selected + 10).min(filtered.len() - 1);
+                        }
+                    }
+                    KeyCode::PageUp => {
+                        *selected = selected.saturating_sub(10);
+                    }
+                    KeyCode::Backspace => {
+                        query.pop();
+                        *selected = 0;
+                    }
+                    KeyCode::Enter => {
+                        let filtered = filtered_providers(list, query);
+                        if let Some(choice) = filtered.get(*selected).cloned() {
+                            let id = choice.id.clone();
+                            match self
+                                .runtime
+                                .as_mut()
+                                .map(|rt| rt.switch_provider(&id, None))
+                            {
+                                Some(Ok(())) => {
+                                    self.push_toast(format!("provider: {}", id));
+                                    self.entries.push(Entry::Notice(format!(
+                                        "provider set to {} (model {})",
+                                        id, choice.model
+                                    )));
+                                }
+                                Some(Err(e)) => {
+                                    self.entries.push(Entry::Notice(format!(
+                                        "provider switch failed: {}",
+                                        e
+                                    )));
+                                }
+                                None => {}
+                            }
+                        }
+                        self.modal = None;
+                    }
+                    KeyCode::Char(c) => {
+                        query.push(c);
+                        *selected = 0;
                     }
                     _ => {}
                 }
@@ -971,8 +1083,28 @@ impl App {
         }
     }
 
+    fn open_providers_modal(&mut self) {
+        let Some(rt) = &self.runtime else {
+            return;
+        };
+        let list = provider_choices(&rt.cfg);
+        if list.is_empty() {
+            self.entries.push(Entry::Notice(
+                "no providers configured — run axiom onboarding".into(),
+            ));
+            return;
+        }
+        let selected = list.iter().position(|c| c.active).unwrap_or(0);
+        self.modal = Some(Modal::Providers {
+            list,
+            selected,
+            query: String::new(),
+        });
+    }
+
     fn run_palette_action(&mut self, id: &str) {
         match id {
+            "provider" => self.open_providers_modal(),
             "model" => {
                 if let Some(tx) = self.ui_tx.clone() {
                     self.spawn_models_fetch(tx);
@@ -1188,6 +1320,21 @@ impl App {
                 self.modal = Some(Modal::Help { scroll: 0 });
                 return;
             }
+            if (cmd == "provider" || cmd == "providers") && args.is_empty() {
+                let has_providers = self
+                    .runtime
+                    .as_ref()
+                    .map(|rt| !rt.cfg.providers.is_empty())
+                    .unwrap_or(false);
+                if has_providers {
+                    self.open_providers_modal();
+                } else {
+                    self.entries.push(Entry::Notice(
+                        "no providers configured — run axiom onboarding".into(),
+                    ));
+                }
+                return;
+            }
             if cmd == "theme" && args.is_empty() {
                 let names = theme_names();
                 let current = self.theme.name.clone();
@@ -1345,6 +1492,54 @@ impl App {
                 .await;
         });
     }
+}
+
+fn delete_before_cursor(input: &mut String, cursor: &mut usize) -> bool {
+    if *cursor == 0 || input.is_empty() {
+        return false;
+    }
+    let byte_idx = char_to_byte(input, *cursor - 1);
+    if byte_idx >= input.len() {
+        return false;
+    }
+    input.remove(byte_idx);
+    *cursor -= 1;
+    true
+}
+
+fn delete_at_cursor(input: &mut String, cursor: &mut usize) -> bool {
+    if *cursor >= input.chars().count() {
+        return false;
+    }
+    let byte_idx = char_to_byte(input, *cursor);
+    if byte_idx >= input.len() {
+        return false;
+    }
+    input.remove(byte_idx);
+    true
+}
+
+fn nav_down(selected: usize, len: usize) -> usize {
+    if len == 0 {
+        0
+    } else {
+        (selected + 1) % len
+    }
+}
+
+fn nav_up(selected: usize, len: usize) -> usize {
+    if len == 0 || selected == 0 {
+        len.saturating_sub(1)
+    } else {
+        selected - 1
+    }
+}
+
+fn window_start(selected: usize, len: usize, window: usize) -> usize {
+    if len <= window || window == 0 {
+        return 0;
+    }
+    selected.saturating_sub(window / 2).min(len - window)
 }
 
 fn char_to_byte(s: &str, char_idx: usize) -> usize {
@@ -1881,7 +2076,8 @@ impl App {
         comp: &Completion,
         theme: &Theme,
     ) {
-        let show: Vec<&String> = comp.items.iter().take(8).collect();
+        let start = window_start(comp.selected, comp.items.len(), 8);
+        let show: Vec<&String> = comp.items.iter().skip(start).take(8).collect();
         if show.is_empty() {
             return;
         }
@@ -1909,7 +2105,8 @@ impl App {
             .border_style(theme.fg(theme.accent))
             .style(Style::default().bg(theme.panel));
         let mut lines = Vec::new();
-        for (i, item) in show.iter().enumerate() {
+        for (offset, item) in show.iter().enumerate() {
+            let i = start + offset;
             let style = if i == comp.selected {
                 Style::default()
                     .fg(theme.bg)
@@ -2071,10 +2268,11 @@ impl App {
                 (format!(" Approve: {} ", request.tool), lines)
             }
             Modal::Help { .. } => {
-                let mut lines = vec![Line::from(Span::styled(
-                    crate::chatcmd::help_text(),
-                    theme.fg(theme.text),
-                ))];
+                let mut lines: Vec<Line> = crate::chatcmd::help_text()
+                    .lines()
+                    .map(|l| Line::from(Span::styled(l.to_string(), theme.fg(theme.text))))
+                    .collect();
+                lines.push(Line::raw(""));
                 lines.push(Line::from(Span::styled(
                     " Esc closes · PgUp/PgDn scrolls ",
                     theme.dim(),
@@ -2103,13 +2301,7 @@ impl App {
                     ]),
                     Line::raw(""),
                 ];
-                let start = if filtered.is_empty() {
-                    0
-                } else {
-                    selected
-                        .saturating_sub(6)
-                        .min(filtered.len().saturating_sub(1))
-                };
+                let start = window_start(*selected, filtered.len(), 14);
                 for (i, m) in filtered.iter().enumerate().skip(start).take(14) {
                     let style = if i == *selected {
                         Style::default()
@@ -2156,13 +2348,7 @@ impl App {
                     ),
                 ])];
                 lines.push(Line::raw(""));
-                let start = if filtered.is_empty() {
-                    0
-                } else {
-                    selected
-                        .saturating_sub(6)
-                        .min(filtered.len().saturating_sub(1))
-                };
+                let start = window_start(*selected, filtered.len(), 12);
                 for (i, id) in filtered.iter().enumerate().skip(start).take(12) {
                     let entry = PALETTE_ACTIONS
                         .iter()
@@ -2219,12 +2405,59 @@ impl App {
                 )));
                 ((" Theme ").to_string(), lines)
             }
+            Modal::Providers {
+                list,
+                selected,
+                query,
+            } => {
+                let filtered = filtered_providers(list, query);
+                let mut lines = vec![Line::from(vec![
+                    Span::styled(" providers: ", theme.dim()),
+                    Span::styled(format!("filter: {}", query), theme.dim()),
+                ])];
+                lines.push(Line::raw(""));
+                let start = window_start(*selected, filtered.len(), 12);
+                for (i, choice) in filtered.iter().enumerate().skip(start).take(12) {
+                    let style = if i == *selected {
+                        Style::default()
+                            .fg(theme.bg)
+                            .bg(theme.accent)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        theme.fg(theme.text)
+                    };
+                    let marker = if i == *selected { "❯" } else { " " };
+                    let active_mark = if choice.active { " ●" } else { "" };
+                    lines.push(Line::from(Span::styled(
+                        format!(
+                            " {} {:<16} {:<32} [{}]{} ",
+                            marker, choice.id, choice.model, choice.kind_label, active_mark
+                        ),
+                        style,
+                    )));
+                }
+                if filtered.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        "  no providers match",
+                        theme.dim(),
+                    )));
+                }
+                lines.push(Line::raw(""));
+                lines.push(Line::from(Span::styled(
+                    " ↑↓ navigate · PgUp/PgDn jump · type to filter · Enter switch · Esc close ",
+                    theme.dim(),
+                )));
+                ((" Providers ").to_string(), lines)
+            }
         };
         let scroll = match modal {
             Modal::Approval { scroll, .. }
             | Modal::Help { scroll }
             | Modal::Diff { scroll, .. } => *scroll,
-            Modal::Models { .. } | Modal::Palette { .. } | Modal::Themes { .. } => 0,
+            Modal::Models { .. }
+            | Modal::Palette { .. }
+            | Modal::Themes { .. }
+            | Modal::Providers { .. } => 0,
         };
         let w = (area.width as u32 * 72 / 100) as u16;
         let max_h = (area.height as u32 * 72 / 100) as u16;
@@ -2246,7 +2479,14 @@ impl App {
             .border_style(theme.fg(theme.accent))
             .style(Style::default().bg(theme.panel));
         let inner = block.inner(rect);
-        let skip = scroll.min(body_lines.len());
+        let max_scroll = body_lines.len().saturating_sub(inner.height as usize);
+        let skip = scroll.min(max_scroll);
+        match &mut self.modal {
+            Some(Modal::Approval { scroll: s, .. })
+            | Some(Modal::Help { scroll: s })
+            | Some(Modal::Diff { scroll: s, .. }) => *s = skip,
+            _ => {}
+        }
         let visible: Vec<Line> = body_lines
             .into_iter()
             .skip(skip)
@@ -2564,4 +2804,111 @@ fn compute_completion(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backspace_at_end_deletes_last_char() {
+        let mut input = "/provider".to_string();
+        let mut cursor = input.chars().count();
+        for _ in 0..20 {
+            delete_before_cursor(&mut input, &mut cursor);
+        }
+        assert_eq!(input, "");
+        assert_eq!(cursor, 0);
+    }
+
+    #[test]
+    fn backspace_on_empty_is_noop() {
+        let mut input = String::new();
+        let mut cursor = 0;
+        assert!(!delete_before_cursor(&mut input, &mut cursor));
+        assert_eq!(cursor, 0);
+    }
+
+    #[test]
+    fn backspace_handles_multibyte() {
+        let mut input = "aé🚀b".to_string();
+        let mut cursor = input.chars().count();
+        assert!(delete_before_cursor(&mut input, &mut cursor));
+        assert_eq!(input, "aé🚀");
+        assert!(delete_before_cursor(&mut input, &mut cursor));
+        assert_eq!(input, "aé");
+        assert_eq!(cursor, 2);
+    }
+
+    #[test]
+    fn delete_at_end_is_noop_not_panic() {
+        let mut input = "abc".to_string();
+        let mut cursor = 3;
+        assert!(!delete_at_cursor(&mut input, &mut cursor));
+        assert_eq!(input, "abc");
+        cursor = 1;
+        assert!(delete_at_cursor(&mut input, &mut cursor));
+        assert_eq!(input, "ac");
+    }
+
+    #[test]
+    fn nav_wraps_both_directions() {
+        assert_eq!(nav_down(2, 3), 0);
+        assert_eq!(nav_down(0, 3), 1);
+        assert_eq!(nav_up(0, 3), 2);
+        assert_eq!(nav_up(2, 3), 1);
+        assert_eq!(nav_down(0, 0), 0);
+        assert_eq!(nav_up(0, 0), 0);
+    }
+
+    #[test]
+    fn window_start_stays_full_and_bounded() {
+        assert_eq!(window_start(0, 30, 12), 0);
+        assert_eq!(window_start(29, 30, 12), 18);
+        assert_eq!(window_start(15, 30, 12), 9);
+        assert_eq!(window_start(3, 5, 12), 0);
+        assert_eq!(window_start(0, 0, 12), 0);
+    }
+
+    #[allow(clippy::field_reassign_with_default)]
+    #[test]
+    fn provider_choices_mark_active() {
+        let mut cfg = axiom_core::config::Config::default();
+        cfg.active_provider = "openrouter".into();
+        cfg.providers.insert(
+            "mock".into(),
+            axiom_core::config::ProviderProfile {
+                kind: axiom_core::config::ProviderKind::Mock,
+                base_url: String::new(),
+                api_key_env: None,
+                model: "mock-1".into(),
+                headers: Default::default(),
+                enabled: true,
+            },
+        );
+        cfg.providers.insert(
+            "openrouter".into(),
+            axiom_core::config::ProviderProfile {
+                kind: axiom_core::config::ProviderKind::OpenAiCompat,
+                base_url: "https://openrouter.ai/api/v1".into(),
+                api_key_env: Some("OPENROUTER_API_KEY".into()),
+                model: "openai/gpt-4o-mini".into(),
+                headers: Default::default(),
+                enabled: true,
+            },
+        );
+        let choices = provider_choices(&cfg);
+        assert_eq!(choices.len(), 2);
+        assert!(
+            choices
+                .iter()
+                .find(|c| c.id == "openrouter")
+                .unwrap()
+                .active
+        );
+        assert!(!choices.iter().find(|c| c.id == "mock").unwrap().active);
+        let filtered = filtered_providers(&choices, "open");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "openrouter");
+    }
 }
