@@ -94,7 +94,7 @@ jobs:
           tar -czf dist/axiom-linux-x86_64.tar.gz -C pkg axiom install.sh
           cp installer/install.sh dist/axiom-installer-linux.sh
           chmod +x dist/axiom-installer-linux.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: |
